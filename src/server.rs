@@ -1,5 +1,7 @@
 use crate::albert::{get_collection_status, query_albert_rag};
-use crate::export::{export_markdown, export_odt, export_pdf, ExportFormat, ExportPayload};
+use crate::export::{
+    export_markdown, export_odt, export_pdf, suggest_export_filename, ExportFormat, ExportPayload,
+};
 use crate::updater::{check_latest_release, get_app_info};
 use anyhow::{Context, Result};
 use reqwest::Client;
@@ -197,9 +199,10 @@ async fn handle_connection(
             };
             match bytes {
                 Ok(data) => {
+                    let filename = suggest_export_filename(&req.payload, fmt);
                     let disp = format!(
-                        "Content-Disposition: attachment; filename=\"saps-albert-synthese.{}\"\r\n",
-                        fmt.extension()
+                        "Content-Disposition: attachment; filename=\"{}\"\r\n",
+                        filename
                     );
                     write_http_response_with_headers(
                         &mut stream,

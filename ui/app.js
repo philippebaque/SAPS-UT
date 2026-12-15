@@ -457,16 +457,19 @@ async function exportDocument(format, btn) {
         throw new Error(txt || `HTTP ${resp.status}`);
       }
       const blob = await resp.blob();
+      const cd = resp.headers.get("Content-Disposition") || "";
+      const match = cd.match(/filename="([^"]+)"/i);
+      const filename = match ? match[1] : `saps-albert-synthese.${format}`;
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `saps-albert-synthese.${format}`;
+      a.download = filename;
       document.body.appendChild(a);
       a.click();
       a.remove();
       setTimeout(() => URL.revokeObjectURL(url), 1000);
       if (exportStatus) {
-        exportStatus.textContent = `Téléchargement lancé : saps-albert-synthese.${format}`;
+        exportStatus.textContent = `Téléchargement lancé : ${filename}`;
       }
     }
   } catch (err) {

@@ -4,7 +4,9 @@ use saps_harvester::albert::{
     get_collection_status_with_auth, push_to_albert_with_auth, query_albert_rag_with_auth,
     AlbertCollectionStatus, AlbertRagResult, DEFAULT_COLLECTION_NAME,
 };
-use saps_harvester::export::{export_markdown, export_odt, export_pdf, ExportFormat, ExportPayload};
+use saps_harvester::export::{
+    export_markdown, export_odt, export_pdf, suggest_export_filename, ExportFormat, ExportPayload,
+};
 use saps_harvester::harvester::{build_http_client, run_harvest, HarvestSummary};
 use saps_harvester::updater::{check_latest_release, get_app_info, AppInfo, UpdateCheckResult};
 use saps_harvester::Client;
@@ -295,7 +297,7 @@ async fn export_result_cmd(
         ExportFormat::Odt => "Document OpenDocument (.odt)",
         ExportFormat::Markdown => "Document Markdown (.md)",
     };
-    let default_name = format!("saps-albert-synthese.{}", fmt.extension());
+    let default_name = suggest_export_filename(&payload, fmt);
 
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()

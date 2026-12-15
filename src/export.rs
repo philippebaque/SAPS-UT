@@ -52,6 +52,217 @@ impl ExportFormat {
     }
 }
 
+fn fold_char_ascii(ch: char) -> Option<&'static str> {
+    match ch.to_ascii_lowercase() {
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => Some("a"),
+        'ç' => Some("c"),
+        'è' | 'é' | 'ê' | 'ë' => Some("e"),
+        'ì' | 'í' | 'î' | 'ï' => Some("i"),
+        'ñ' => Some("n"),
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' => Some("o"),
+        'ù' | 'ú' | 'û' | 'ü' => Some("u"),
+        'ý' | 'ÿ' => Some("y"),
+        'œ' => Some("oe"),
+        'æ' => Some("ae"),
+        _ => None,
+    }
+}
+
+fn ascii_tokens(text: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    for ch in text.chars() {
+        if let Some(folded) = fold_char_ascii(ch) {
+            current.push_str(folded);
+        } else if ch.is_ascii_alphanumeric() {
+            current.push(ch.to_ascii_lowercase());
+        } else if !current.is_empty() {
+            tokens.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+fn is_french_question_stopword(tok: &str) -> bool {
+    matches!(
+        tok,
+        "l" | "d"
+            | "s"
+            | "n"
+            | "c"
+            | "j"
+            | "m"
+            | "t"
+            | "qu"
+            | "le"
+            | "la"
+            | "les"
+            | "un"
+            | "une"
+            | "des"
+            | "du"
+            | "de"
+            | "au"
+            | "aux"
+            | "a"
+            | "en"
+            | "dans"
+            | "sur"
+            | "sous"
+            | "par"
+            | "pour"
+            | "avec"
+            | "vers"
+            | "chez"
+            | "entre"
+            | "et"
+            | "ou"
+            | "ni"
+            | "mais"
+            | "donc"
+            | "or"
+            | "car"
+            | "ne"
+            | "pas"
+            | "plus"
+            | "quel"
+            | "quels"
+            | "quelle"
+            | "quelles"
+            | "qui"
+            | "quoi"
+            | "que"
+            | "comment"
+            | "pourquoi"
+            | "combien"
+            | "quand"
+            | "il"
+            | "elle"
+            | "ils"
+            | "elles"
+            | "on"
+            | "nous"
+            | "vous"
+            | "ce"
+            | "cet"
+            | "cette"
+            | "ces"
+            | "se"
+            | "sa"
+            | "son"
+            | "ses"
+            | "leur"
+            | "leurs"
+            | "mon"
+            | "ma"
+            | "mes"
+            | "notre"
+            | "nos"
+            | "votre"
+            | "vos"
+            | "y"
+            | "est"
+            | "sont"
+            | "etre"
+            | "avoir"
+            | "ai"
+            | "as"
+            | "ont"
+            | "peut"
+            | "peuvent"
+            | "faut"
+            | "fait"
+            | "font"
+            | "travaille"
+            | "travaillent"
+            | "porte"
+            | "portent"
+            | "concerne"
+            | "concernent"
+            | "presente"
+            | "presentent"
+            | "existe"
+            | "existent"
+            | "existant"
+            | "existants"
+            | "existantes"
+            | "donne"
+            | "donner"
+            | "liste"
+            | "lister"
+            | "identifie"
+            | "identifier"
+            | "indique"
+            | "indiquer"
+            | "propose"
+            | "proposer"
+            | "croiser"
+            | "quelque"
+            | "quelques"
+            | "tout"
+            | "tous"
+            | "toute"
+            | "toutes"
+            | "tres"
+            | "bien"
+            | "faire"
+    )
+}
+
+/// Génère un slug ASCII court, lisible et représentatif du sujet de la question.
+pub fn suggest_export_slug(question: &str) -> String {
+    const MAX_SLUG_LEN: usize = 46;
+    const MAX_WORDS: usize = 6;
+
+    let raw_tokens = ascii_tokens(question);
+    let mut selected: Vec<String> = Vec::new();
+    for tok in &raw_tokens {
+        if tok.len() >= 2 && !is_french_question_stopword(tok) && !selected.contains(tok) {
+            selected.push(tok.clone());
+        }
+    }
+    if selected.is_empty() {
+        for tok in &raw_tokens {
+            if tok.len() >= 2 && !selected.contains(tok) {
+                selected.push(tok.clone());
+            }
+        }
+    }
+    if selected.is_empty() {
+        return "synthese".to_string();
+    }
+
+    let mut slug = String::new();
+    for (idx, word) in selected.into_iter().take(MAX_WORDS).enumerate() {
+        if idx == 0 {
+            if word.len() > MAX_SLUG_LEN {
+                return word[..MAX_SLUG_LEN].to_string();
+            }
+            slug.push_str(&word);
+        } else if slug.len() + 1 + word.len() <= MAX_SLUG_LEN {
+            slug.push('-');
+            slug.push_str(&word);
+        } else {
+            break;
+        }
+    }
+
+    if slug.is_empty() {
+        "synthese".to_string()
+    } else {
+        slug.strip_suffix("-sans").unwrap_or(&slug).to_string()
+    }
+}
+
+/// Propose un nom de fichier court et pertinent pour la question posée.
+pub fn suggest_export_filename(payload: &ExportPayload, fmt: ExportFormat) -> String {
+    let slug = suggest_export_slug(&payload.question);
+    format!("saps-albert-{}.{}", slug, fmt.extension())
+}
+
 #[derive(Debug, Clone)]
 enum MdBlock {
     Heading { level: u8, text: String },
@@ -1237,5 +1448,43 @@ mod tests {
         assert!(pdf_str.contains("\\340")); // 'à' in WinAnsi octal
         assert!(pdf_str.contains("\\200")); // '€' in WinAnsi octal
         assert!(pdf_str.trim_end().ends_with("%%EOF"));
+    }
+
+    #[test]
+    fn test_suggest_export_filename_representative_and_short() {
+        let make = |q: &str| ExportPayload {
+            role: "mediateur".to_string(),
+            collection_name: "SAPS Toulouse".to_string(),
+            collection_id: 1,
+            question: q.to_string(),
+            answer: String::new(),
+            sources: vec![],
+        };
+
+        assert_eq!(
+            suggest_export_filename(
+                &make("Quels laboratoires travaillent sur l'IA à l'UT ?"),
+                ExportFormat::Pdf
+            ),
+            "saps-albert-laboratoires-ia-ut.pdf"
+        );
+        assert_eq!(
+            suggest_export_filename(
+                &make("Quelles expertises locales sur la gestion de l'eau et les délibérations récentes ?"),
+                ExportFormat::Odt
+            ),
+            "saps-albert-expertises-locales-gestion-eau-deliberations.odt"
+        );
+        assert_eq!(
+            suggest_export_filename(
+                &make("Quels laboratoires travaillent sur l'IA et l'environnement sans projet SAPS ?"),
+                ExportFormat::Markdown
+            ),
+            "saps-albert-laboratoires-ia-environnement-sans-projet-saps.md"
+        );
+        assert_eq!(
+            suggest_export_filename(&make("   ???   "), ExportFormat::Pdf),
+            "saps-albert-synthese.pdf"
+        );
     }
 }
