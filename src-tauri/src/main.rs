@@ -1,0 +1,274 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use saps_harvester::Client;
+use saps_harvester::albert::{
+    get_collection_status_with_auth, push_to_albert_with_auth, query_albert_rag_with_auth,
+    AlbertCollectionStatus, AlbertRagResult, DEFAULT_COLLECTION_NAME,
+};
+use saps_harvester::harvester::{build_http_client, run_harvest, HarvestSummary};
+use serde::{Deserialize, Serialize};
+use std::env;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use tauri::{Manager, State};
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct DesktopConfig {
+    api_key: String,
+    collection: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct DesktopConfigView {
+    has_api_key: bool,
+    api_key_masked: String,
+    collection: String,
+    data_dir: String,
+    has_local_data: bool,
+}
+
+struct AppState {
+    client: Client,
+    config_path: PathBuf,
+    app_data_dir: PathBuf,
+    config: Mutex<DesktopConfig>,
+}
+
+fn load_key_from_instance_script() -> Option<String> {
+    let content = fs::read_to_string("instance_albert.sh").ok()?;
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("export ALBERT_API_KEY=") {
+            let unquoted = rest.trim().trim_matches('"').trim_matches('\'');
+            if !unquoted.is_empty() {
+                return Some(unquoted.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn read_saved_config(path: &Path) -> DesktopConfig {
+    let mut cfg: DesktopConfig = fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default();
+
+    if cfg.collection.trim().is_empty() {
+        cfg.collection = DEFAULT_COLLECTION_NAME.to_string();
+    }
+    cfg
+}
+
+fn effective_api_key(override_key: Option<&str>, state: &AppState) -> Option<String> {
+    if let Some(k) = override_key.map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(k.to_string());
+    }
+    if let Ok(guard) = state.config.lock() {
+        let saved = guard.api_key.trim();
+        if !saved.is_empty() {
+            return Some(saved.to_string());
+        }
+    }
+    if let Ok(env_key) = env::var("ALBERT_API_KEY") {
+        let trimmed = env_key.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    load_key_from_instance_script()
+}
+
+fn effective_output_dir(state: &AppState) -> PathBuf {
+    let cwd_out = PathBuf::from("output_albert");
+    if cwd_out.join("albert_laboratoires.json").exists() {
+        cwd_out
+    } else {
+        state.app_data_dir.join("output_albert")
+    }
+}
+
+fn mask_key(key: &str) -> String {
+    let chars: Vec<char> = key.chars().collect();
+    if chars.len() <= 10 {
+        "*".repeat(chars.len())
+    } else {
+        let prefix: String = chars.iter().take(6).collect();
+        let suffix: String = chars.iter().skip(chars.len() - 4).collect();
+        format!("{}...{}", prefix, suffix)
+    }
+}
+
+#[tauri::command]
+fn get_desktop_config(state: State<'_, AppState>) -> DesktopConfigView {
+    let key = effective_api_key(None, &state);
+    let collection = state
+        .config
+        .lock()
+        .ok()
+        .map(|c| c.collection.clone())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_COLLECTION_NAME.to_string());
+    let out_dir = effective_output_dir(&state);
+    let has_local_data = out_dir.join("albert_laboratoires.json").exists();
+
+    DesktopConfigView {
+        has_api_key: key.is_some(),
+        api_key_masked: key.as_deref().map(mask_key).unwrap_or_default(),
+        collection,
+        data_dir: out_dir.display().to_string(),
+        has_local_data,
+    }
+}
+
+#[tauri::command]
+fn save_desktop_config(
+    api_key: Option<String>,
+    collection: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<DesktopConfigView, String> {
+    {
+        let mut guard = state.config.lock().map_err(|e| e.to_string())?;
+        if let Some(k) = api_key {
+            let trimmed = k.trim();
+            if !trimmed.is_empty() {
+                guard.api_key = trimmed.to_string();
+            }
+        }
+        if let Some(c) = collection {
+            let trimmed = c.trim();
+            if !trimmed.is_empty() {
+                guard.collection = trimmed.to_string();
+            }
+        }
+        if let Some(parent) = state.config_path.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let serialized = serde_json::to_string_pretty(&*guard).map_err(|e| e.to_string())?;
+        fs::write(&state.config_path, serialized).map_err(|e| e.to_string())?;
+    }
+    Ok(get_desktop_config(state))
+}
+
+#[tauri::command]
+async fn check_status(
+    collection: Option<String>,
+    api_key: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<AlbertCollectionStatus, String> {
+    let col = collection
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| {
+            state
+                .config
+                .lock()
+                .ok()
+                .map(|c| c.collection.clone())
+                .unwrap_or_else(|| DEFAULT_COLLECTION_NAME.to_string())
+        });
+    let key = effective_api_key(api_key.as_deref(), &state);
+    Ok(get_collection_status_with_auth(&state.client, &col, key.as_deref(), None).await)
+}
+
+#[tauri::command]
+async fn ask_albert(
+    question: String,
+    role: String,
+    collection: Option<String>,
+    api_key: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<AlbertRagResult, String> {
+    let col = collection
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| DEFAULT_COLLECTION_NAME.to_string());
+    let key = effective_api_key(api_key.as_deref(), &state);
+
+    query_albert_rag_with_auth(
+        &state.client,
+        &col,
+        &role,
+        question.trim(),
+        key.as_deref(),
+        None,
+    )
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn run_harvest_cmd(state: State<'_, AppState>) -> Result<HarvestSummary, String> {
+    let out_dir = effective_output_dir(&state);
+    run_harvest(&state.client, &out_dir)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn push_albert_cmd(
+    collection: Option<String>,
+    replace: bool,
+    api_key: Option<String>,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let col = collection
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| DEFAULT_COLLECTION_NAME.to_string());
+    let key = effective_api_key(api_key.as_deref(), &state);
+    let out_dir = effective_output_dir(&state);
+
+    if !out_dir.join("albert_laboratoires.json").exists() {
+        return Err("Aucune donnée locale trouvée. Lancez d'abord « Moissonner les données ».".to_string());
+    }
+
+    push_to_albert_with_auth(&state.client, &out_dir, &col, replace, key.as_deref(), None)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    Ok(format!("Collection '{}' indexée avec succès dans Albert.", col))
+}
+
+fn main() {
+    let client = build_http_client().expect("Impossible d'initialiser le client HTTP");
+
+    tauri::Builder::default()
+        .setup(|app| {
+            let config_dir = app
+                .path()
+                .app_config_dir()
+                .unwrap_or_else(|_| PathBuf::from("."));
+            let app_data_dir = app
+                .path()
+                .app_data_dir()
+                .unwrap_or_else(|_| PathBuf::from("."));
+            let config_path = config_dir.join("config.json");
+            let initial_config = read_saved_config(&config_path);
+
+            app.manage(AppState {
+                client,
+                config_path,
+                app_data_dir,
+                config: Mutex::new(initial_config),
+            });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_desktop_config,
+            save_desktop_config,
+            check_status,
+            ask_albert,
+            run_harvest_cmd,
+            push_albert_cmd,
+        ])
+        .run(tauri::generate_context!())
+        .expect("Erreur au démarrage de l'application SAPS-ALBERT");
+}

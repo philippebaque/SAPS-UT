@@ -6,7 +6,7 @@ use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-const INDEX_HTML: &str = include_str!("web.html");
+const INDEX_HTML: &str = include_str!("../ui/index.html");
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 
 #[derive(Deserialize)]

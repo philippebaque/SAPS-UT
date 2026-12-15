@@ -17,8 +17,6 @@
       --accent: #b8336a;
       --ok-bg: #e7f6ed;
       --ok-fg: #146c43;
-      --warn-bg: #fff3cd;
-      --warn-fg: #856404;
       --err-bg: #fdecea;
       --err-fg: #b02a37;
       --radius: 10px;
@@ -58,6 +56,12 @@
       font-size: 0.88rem;
       opacity: 0.88;
     }
+    .header-right {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
     .status-pill {
       display: inline-flex;
       align-items: center;
@@ -77,6 +81,17 @@
     }
     .dot.ok { background: #4ade80; }
     .dot.err { background: #f87171; }
+    .btn-header {
+      background: rgba(255, 255, 255, 0.18);
+      color: #fff;
+      border: 1px solid rgba(255, 255, 255, 0.35);
+      border-radius: 8px;
+      padding: 6px 12px;
+      font-size: 0.84rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    .btn-header:hover { background: rgba(255, 255, 255, 0.28); }
     main {
       max-width: 1120px;
       margin: 22px auto 48px;
@@ -91,6 +106,41 @@
       border-radius: var(--radius);
       box-shadow: var(--shadow);
       padding: 20px 22px;
+    }
+    .desktop-panel {
+      display: none;
+      border-left: 4px solid var(--primary);
+    }
+    .desktop-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 14px;
+      margin-top: 10px;
+    }
+    .field-group {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 0.86rem;
+    }
+    .field-group input {
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      font-size: 0.9rem;
+    }
+    .desktop-actions {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      margin-top: 14px;
+    }
+    .desktop-msg {
+      margin-top: 10px;
+      font-size: 0.86rem;
+      color: var(--primary);
+      font-weight: 500;
     }
     .controls-row {
       display: flex;
@@ -221,7 +271,8 @@
       font-weight: 500;
       cursor: pointer;
     }
-    .btn-secondary:hover { background: #e9eff6; }
+    .btn-secondary:hover:not(:disabled) { background: #e9eff6; }
+    .btn-secondary:disabled { opacity: 0.6; cursor: wait; }
     .spinner {
       width: 15px;
       height: 15px;
@@ -286,7 +337,6 @@
       font-weight: 600;
       color: var(--primary);
     }
-    /* Rendu Markdown lisible */
     .markdown-body h1, .markdown-body h2, .markdown-body h3, .markdown-body h4 {
       color: #0f365c;
       margin: 1.25em 0 0.55em;
@@ -397,7 +447,7 @@
     }
     .history-item:hover { border-color: var(--primary); }
     @media print {
-      header, #queryCard, #historyCard, .result-tools { display: none !important; }
+      header, #desktopPanel, #queryCard, #historyCard, .result-tools { display: none !important; }
       body { background: #fff; }
       main { margin: 0; padding: 0; max-width: 100%; }
       .card { border: none; box-shadow: none; padding: 0; }
@@ -411,14 +461,37 @@
         <h1>SAPS-ALBERT · Moteur d'aide à la décision</h1>
         <p>Université de Toulouse / COMUE · HAL · Data ANR SAPS · scanR · Toulouse Métropole</p>
       </div>
-      <div class="status-pill" id="statusPill">
-        <span class="dot" id="statusDot"></span>
-        <span id="statusText">Vérification d'Albert API…</span>
+      <div class="header-right">
+        <button type="button" class="btn-header" id="settingsToggleBtn" style="display:none;">Paramètres &amp; Données</button>
+        <div class="status-pill" id="statusPill">
+          <span class="dot" id="statusDot"></span>
+          <span id="statusText">Vérification d'Albert API…</span>
+        </div>
       </div>
     </div>
   </header>
 
   <main>
+    <section class="card desktop-panel" id="desktopPanel">
+      <strong style="font-size:0.95rem;">Configuration &amp; Moissonnage (Application Desktop)</strong>
+      <div class="desktop-grid">
+        <div class="field-group">
+          <label for="apiKeyInput">Jeton Albert API (<code>ALBERT_API_KEY</code>)</label>
+          <input id="apiKeyInput" type="password" placeholder="sk-... (obtenu sur ia.numerique.gouv.fr)" />
+        </div>
+        <div class="field-group">
+          <label for="defaultColInput">Collection par défaut</label>
+          <input id="defaultColInput" type="text" value="SAPS Toulouse" />
+        </div>
+      </div>
+      <div class="desktop-actions">
+        <button type="button" class="btn-secondary" id="saveCfgBtn">Enregistrer la configuration</button>
+        <button type="button" class="btn-secondary" id="harvestBtn">Moissonner les données (HAL / ANR / scanR / Métropole)</button>
+        <button type="button" class="btn-secondary" id="pushBtn">Indexer dans Albert (--replace)</button>
+      </div>
+      <div class="desktop-msg" id="desktopMsg"></div>
+    </section>
+
     <section class="card" id="queryCard">
       <div class="controls-row">
         <div class="role-tabs" role="tablist" aria-label="Profil utilisateur">
@@ -479,6 +552,9 @@
   </main>
 
   <script>
+    const isTauri = Boolean(window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke);
+    const tauriInvoke = isTauri ? window.__TAURI__.core.invoke : null;
+
     const PRESETS = {
       mediateur: [
         "Quels laboratoires travaillent sur l'IA à l'UT ?",
@@ -517,6 +593,12 @@
     const sourcesGrid = document.getElementById("sourcesGrid");
     const sourcesSummary = document.getElementById("sourcesSummary");
 
+    const settingsToggleBtn = document.getElementById("settingsToggleBtn");
+    const desktopPanel = document.getElementById("desktopPanel");
+    const apiKeyInput = document.getElementById("apiKeyInput");
+    const defaultColInput = document.getElementById("defaultColInput");
+    const desktopMsg = document.getElementById("desktopMsg");
+
     function escapeHtml(str) {
       return String(str)
         .replace(/&/g, "&amp;")
@@ -553,10 +635,7 @@
         const line = lines[i];
         const trimmed = line.trim();
 
-        if (!trimmed) {
-          i++;
-          continue;
-        }
+        if (!trimmed) { i++; continue; }
         if (/^---+$/.test(trimmed) || /^\*\*\*+$/.test(trimmed)) {
           out.push("<hr>");
           i++;
@@ -569,7 +648,6 @@
           i++;
           continue;
         }
-        // Tableaux Markdown
         if (trimmed.includes("|") && i + 1 < lines.length && isTableSep(lines[i + 1])) {
           const headers = splitCells(trimmed);
           i += 2;
@@ -748,14 +826,24 @@
       const t0 = performance.now();
 
       try {
-        const resp = await fetch("/api/ask", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ question, role: currentRole, collection })
-        });
-        const data = await resp.json();
-        if (!resp.ok) {
-          throw new Error(data.error || `Erreur HTTP ${resp.status}`);
+        let data;
+        if (isTauri) {
+          data = await tauriInvoke("ask_albert", {
+            question,
+            role: currentRole,
+            collection,
+            apiKey: apiKeyInput.value.trim() || null
+          });
+        } else {
+          const resp = await fetch("/api/ask", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ question, role: currentRole, collection })
+          });
+          data = await resp.json();
+          if (!resp.ok) {
+            throw new Error(data.error || `Erreur HTTP ${resp.status}`);
+          }
         }
         const elapsed = (performance.now() - t0) / 1000;
         displayResult(data, elapsed);
@@ -765,7 +853,7 @@
         localStorage.setItem("saps_albert_history", JSON.stringify(history));
         renderHistory();
       } catch (err) {
-        errorBox.textContent = `Erreur : ${err.message}`;
+        errorBox.textContent = `Erreur : ${typeof err === "string" ? err : err.message}`;
         errorBox.style.display = "block";
       } finally {
         askBtn.disabled = false;
@@ -791,30 +879,120 @@
     });
 
     async function loadStatus() {
+      const dot = document.getElementById("statusDot");
+      const text = document.getElementById("statusText");
       try {
-        const resp = await fetch("/api/status");
-        const st = await resp.json();
-        if (st.default_collection) {
-          collectionInput.value = st.default_collection;
+        let st;
+        if (isTauri) {
+          st = await tauriInvoke("check_status", {
+            collection: collectionInput.value.trim() || null,
+            apiKey: apiKeyInput.value.trim() || null
+          });
+        } else {
+          const resp = await fetch("/api/status");
+          st = await resp.json();
+          if (st.default_collection) {
+            collectionInput.value = st.default_collection;
+          }
         }
-        const dot = document.getElementById("statusDot");
-        const text = document.getElementById("statusText");
+
         if (st.connected && st.collection_id) {
           dot.className = "dot ok";
           text.textContent = `Albert connecté · ${st.collection_name} (${st.documents} docs)`;
         } else {
           dot.className = "dot err";
-          text.textContent = st.error || "Albert non connecté";
+          text.textContent = st.error || "Albert non configuré";
+          if (isTauri) {
+            desktopPanel.style.display = "block";
+          }
         }
       } catch (e) {
-        document.getElementById("statusDot").className = "dot err";
-        document.getElementById("statusText").textContent = "Serveur inaccessible";
+        dot.className = "dot err";
+        text.textContent = "Connexion Albert indisponible";
       }
+    }
+
+    async function initDesktopControls() {
+      if (!isTauri) return;
+      settingsToggleBtn.style.display = "inline-block";
+      settingsToggleBtn.addEventListener("click", () => {
+        const visible = desktopPanel.style.display === "block";
+        desktopPanel.style.display = visible ? "none" : "block";
+      });
+
+      try {
+        const cfg = await tauriInvoke("get_desktop_config");
+        if (cfg.collection) {
+          collectionInput.value = cfg.collection;
+          defaultColInput.value = cfg.collection;
+        }
+        if (cfg.has_api_key) {
+          apiKeyInput.placeholder = `Clé configurée (${cfg.api_key_masked})`;
+        }
+        desktopMsg.textContent = cfg.has_local_data
+          ? `Données locales prêtes (${cfg.data_dir}).`
+          : `Aucune donnée locale dans ${cfg.data_dir} — utilisez « Moissonner les données » si besoin.`;
+      } catch (_) {}
+
+      document.getElementById("saveCfgBtn").addEventListener("click", async () => {
+        try {
+          const cfg = await tauriInvoke("save_desktop_config", {
+            apiKey: apiKeyInput.value.trim() || null,
+            collection: defaultColInput.value.trim() || null
+          });
+          collectionInput.value = cfg.collection;
+          if (cfg.has_api_key) {
+            apiKeyInput.value = "";
+            apiKeyInput.placeholder = `Clé configurée (${cfg.api_key_masked})`;
+          }
+          desktopMsg.textContent = "Configuration enregistrée.";
+          await loadStatus();
+        } catch (err) {
+          desktopMsg.textContent = `Erreur : ${err}`;
+        }
+      });
+
+      document.getElementById("harvestBtn").addEventListener("click", async (e) => {
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        desktopMsg.textContent = "Moissonnage en cours (AureHAL, HAL, ANR SAPS, scanR, Toulouse Métropole)…";
+        try {
+          const sum = await tauriInvoke("run_harvest_cmd");
+          desktopMsg.textContent =
+            `Moissonnage terminé : ${sum.labs} labos, ${sum.researchers} chercheurs, ${sum.saps_projects} projets SAPS, ${sum.deliberations} délibérations (${sum.output_dir}).`;
+        } catch (err) {
+          desktopMsg.textContent = `Erreur moissonnage : ${err}`;
+        } finally {
+          btn.disabled = false;
+        }
+      });
+
+      document.getElementById("pushBtn").addEventListener("click", async (e) => {
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        desktopMsg.textContent = "Indexation des fiches vers Albert API en cours…";
+        try {
+          const msg = await tauriInvoke("push_albert_cmd", {
+            collection: defaultColInput.value.trim() || collectionInput.value.trim() || null,
+            replace: true,
+            apiKey: apiKeyInput.value.trim() || null
+          });
+          desktopMsg.textContent = msg;
+          await loadStatus();
+        } catch (err) {
+          desktopMsg.textContent = `Erreur indexation : ${err}`;
+        } finally {
+          btn.disabled = false;
+        }
+      });
     }
 
     renderPresets();
     renderHistory();
-    loadStatus();
+    (async () => {
+      await initDesktopControls();
+      await loadStatus();
+    })();
   </script>
 </body>
 </html>

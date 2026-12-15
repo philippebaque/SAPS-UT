@@ -137,18 +137,29 @@ fn flatten_metadata_for_albert(doc: &AlbertDocument) -> Map<String, Value> {
     out
 }
 
-fn albert_auth() -> Result<(String, String)> {
-    let api_key = env::var("ALBERT_API_KEY").context(
-        "Variable d'environnement ALBERT_API_KEY manquante (génère un jeton sur https://ia.numerique.gouv.fr)",
-    )?;
-    if api_key.trim().is_empty() {
-        return Err(anyhow!("ALBERT_API_KEY est vide"));
-    }
-    let base_url = env::var("ALBERT_BASE_URL")
-        .unwrap_or_else(|_| DEFAULT_ALBERT_BASE_URL.to_string())
+pub fn resolve_auth(api_key: Option<&str>, base_url: Option<&str>) -> Result<(String, String)> {
+    let key = api_key
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .or_else(|| env::var("ALBERT_API_KEY").ok().map(|s| s.trim().to_string()))
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            anyhow!(
+                "Clé Albert API manquante (définissez ALBERT_API_KEY ou renseignez-la dans Paramètres)."
+            )
+        })?;
+
+    let url = base_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .or_else(|| env::var("ALBERT_BASE_URL").ok())
+        .unwrap_or_else(|| DEFAULT_ALBERT_BASE_URL.to_string())
         .trim_end_matches('/')
         .to_string();
-    Ok((api_key, base_url))
+
+    Ok((key, url))
 }
 
 async fn find_existing_collection(
@@ -266,8 +277,13 @@ async fn delete_existing_documents(
             break;
         }
 
+        let doc_ids: Vec<i64> = docs.iter().filter_map(|doc| doc["id"].as_i64()).collect();
+        let batch_count = doc_ids.len();
+        if batch_count == 0 {
+            break;
+        }
         let sem = Arc::new(Semaphore::new(6));
-        let futs = docs.iter().filter_map(|doc| doc["id"].as_i64()).map(|doc_id| {
+        let futs = doc_ids.into_iter().map(|doc_id| {
             let client = client.clone();
             let base_url = base_url.to_string();
             let api_key = api_key.to_string();
@@ -281,7 +297,6 @@ async fn delete_existing_documents(
                     .await;
             }
         });
-        let batch_count = docs.len();
         stream::iter(futs).buffer_unordered(6).collect::<Vec<_>>().await;
         deleted += batch_count;
     }
@@ -328,13 +343,16 @@ async fn push_corpus_as_chunked_documents(
     doc_title: &str,
     docs: &[AlbertDocument],
 ) -> Result<usize> {
-    let non_empty: Vec<&AlbertDocument> =
-        docs.iter().filter(|d| !d.text.trim().is_empty()).collect();
+    let non_empty: Vec<AlbertDocument> = docs
+        .iter()
+        .filter(|d| !d.text.trim().is_empty())
+        .cloned()
+        .collect();
     if non_empty.is_empty() {
         return Ok(0);
     }
 
-    let batches: Vec<Vec<&AlbertDocument>> = non_empty
+    let batches: Vec<Vec<AlbertDocument>> = non_empty
         .chunks(CHUNK_BATCH_SIZE)
         .map(|c| c.to_vec())
         .collect();
@@ -398,7 +416,19 @@ pub async fn push_to_albert(
     collection_name: &str,
     replace_existing: bool,
 ) -> Result<()> {
-    let (api_key, base_url) = albert_auth()?;
+    push_to_albert_with_auth(client, output_dir, collection_name, replace_existing, None, None).await
+}
+
+/// Variante de `push_to_albert` acceptant un jeton et une URL explicites (utilisée par l'app Desktop Tauri).
+pub async fn push_to_albert_with_auth(
+    client: &Client,
+    output_dir: &Path,
+    collection_name: &str,
+    replace_existing: bool,
+    api_key_override: Option<&str>,
+    base_url_override: Option<&str>,
+) -> Result<()> {
+    let (api_key, base_url) = resolve_auth(api_key_override, base_url_override)?;
 
     // Vérification rapide du jeton via /v1/limits
     let limits_resp = client
@@ -526,7 +556,17 @@ pub struct AlbertCollectionStatus {
 
 /// Vérifie la disponibilité de la collection Albert cible (utilisé par l'interface Web).
 pub async fn get_collection_status(client: &Client, collection_name: &str) -> AlbertCollectionStatus {
-    let Ok((api_key, base_url)) = albert_auth() else {
+    get_collection_status_with_auth(client, collection_name, None, None).await
+}
+
+/// Variante de `get_collection_status` acceptant un jeton explicite.
+pub async fn get_collection_status_with_auth(
+    client: &Client,
+    collection_name: &str,
+    api_key_override: Option<&str>,
+    base_url_override: Option<&str>,
+) -> AlbertCollectionStatus {
+    let Ok((api_key, base_url)) = resolve_auth(api_key_override, base_url_override) else {
         return AlbertCollectionStatus {
             connected: false,
             collection_name: collection_name.to_string(),
@@ -586,7 +626,19 @@ pub async fn query_albert_rag(
     role: &str,
     question: &str,
 ) -> Result<AlbertRagResult> {
-    let (api_key, base_url) = albert_auth()?;
+    query_albert_rag_with_auth(client, collection_name, role, question, None, None).await
+}
+
+/// Variante de `query_albert_rag` acceptant un jeton et une URL explicites.
+pub async fn query_albert_rag_with_auth(
+    client: &Client,
+    collection_name: &str,
+    role: &str,
+    question: &str,
+    api_key_override: Option<&str>,
+    base_url_override: Option<&str>,
+) -> Result<AlbertRagResult> {
+    let (api_key, base_url) = resolve_auth(api_key_override, base_url_override)?;
     let collection_id = find_existing_collection(client, &base_url, &api_key, collection_name)
         .await?
         .ok_or_else(|| {

@@ -59,4 +59,19 @@ export ALBERT_API_KEY="votre_jeton_bearer_proconnect"
 
 L’interface web charge automatiquement la clé `ALBERT_API_KEY` depuis `instance_albert.sh` (s’il est présent) ou depuis l’environnement, propose le sélecteur **Vue Médiateur SAPS / Vue Élu**, des questions types, le rendu Markdown lisible (tableaux, titres, listes, export/impression PDF) et le détail des sources vérifiées utilisées par Albert.
 
+### 5. Application Desktop multiplateforme (Rust + Tauri v2)
+
+Le dossier [src-tauri/](src-tauri/) embarque la même logique Rust (`saps_harvester` en bibliothèque) et la même interface (`ui/index.html`) dans une application native pour **macOS (Apple Silicon, Intel et Universal)**, **Windows** et **Linux**, avec saisie/sauvegarde de `ALBERT_API_KEY`, moissonnage et indexation intégrés.
+
+```bash
+# Build local macOS Universal (Apple Silicon + Intel)
+cargo tauri build --target universal-apple-darwin
+
+# Build local ARM64 ou Intel séparé
+cargo tauri build --target aarch64-apple-darwin
+cargo tauri build --target x86_64-apple-darwin
+```
+
+Le workflow GitHub Actions [.github/workflows/release.yml](.github/workflows/release.yml) génère automatiquement les installateurs pour **macOS** (`.dmg` ARM, Intel, Universal), **Windows** (`.msi` / `.exe`) et **Linux** (`.deb` / `.AppImage`) lors du push d’un tag `v*` ou d’un déclenchement manuel.
+
 *(Voir [instance_albert.sh.example](instance_albert.sh.example) pour un script prêt à l’emploi ; `instance_albert.sh` est exclu par `.gitignore` afin de protéger `ALBERT_API_KEY`.)*
