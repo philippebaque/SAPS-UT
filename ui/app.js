@@ -29,7 +29,7 @@ const ROLE_HINTS = {
 };
 
 let currentRole = "mediateur";
-let currentAppVersion = "1.4.3";
+let currentAppVersion = "1.4.4";
 let lastRawMarkdown = "";
 let lastRagResult = null;
 let pendingDownloadUrl = "";
@@ -520,7 +520,8 @@ async function exportDocument(format, btn) {
       const blob = await resp.blob();
       const cd = resp.headers.get("Content-Disposition") || "";
       const match = cd.match(/filename="([^"]+)"/i);
-      const filename = match ? match[1] : `saps-ut-synthese.${format}`;
+      const roleSuffix = (lastRagResult.role === "elu") ? "elu" : "mediateur";
+      const filename = match ? match[1] : `saps-ut-synthese-${roleSuffix}.${format}`;
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;

@@ -216,13 +216,17 @@ fn is_french_question_stopword(tok: &str) -> bool {
 
 /// Génère un slug ASCII court, lisible et représentatif du sujet de la question.
 pub fn suggest_export_slug(question: &str) -> String {
-    const MAX_SLUG_LEN: usize = 46;
+    const MAX_SLUG_LEN: usize = 42;
     const MAX_WORDS: usize = 6;
 
     let raw_tokens = ascii_tokens(question);
     let mut selected: Vec<String> = Vec::new();
     for tok in &raw_tokens {
-        if tok.len() >= 2 && !is_french_question_stopword(tok) && !selected.contains(tok) {
+        if tok.len() >= 2
+            && tok != "ut"
+            && !is_french_question_stopword(tok)
+            && !selected.contains(tok)
+        {
             selected.push(tok.clone());
         }
     }
@@ -366,7 +370,14 @@ pub fn resolve_document_title(payload: &ExportPayload) -> String {
         .unwrap_or_else(|| fallback_title_from_question(&payload.question))
 }
 
-/// Propose un nom de fichier court et pertinent issu du titre (ou de la question en repli).
+fn role_filename_suffix(role: &str) -> &'static str {
+    match role.trim().to_ascii_lowercase().as_str() {
+        "elu" | "élu" => "elu",
+        _ => "mediateur",
+    }
+}
+
+/// Propose un nom de fichier court et pertinent issu du titre, suffixé par -elu ou -mediateur.
 pub fn suggest_export_filename(payload: &ExportPayload, fmt: ExportFormat) -> String {
     let source = payload
         .title
@@ -374,7 +385,8 @@ pub fn suggest_export_filename(payload: &ExportPayload, fmt: ExportFormat) -> St
         .and_then(sanitize_title_text)
         .unwrap_or_else(|| payload.question.clone());
     let slug = suggest_export_slug(&source);
-    format!("saps-ut-{}.{}", slug, fmt.extension())
+    let role_suffix = role_filename_suffix(&payload.role);
+    format!("saps-ut-{}-{}.{}", slug, role_suffix, fmt.extension())
 }
 
 #[derive(Debug, Clone)]
@@ -1612,8 +1624,8 @@ mod tests {
 
     #[test]
     fn test_suggest_export_filename_representative_and_short() {
-        let make = |q: &str, title: Option<&str>| ExportPayload {
-            role: "mediateur".to_string(),
+        let make = |role: &str, q: &str, title: Option<&str>| ExportPayload {
+            role: role.to_string(),
             collection_name: "SAPS Toulouse".to_string(),
             collection_id: 1,
             question: q.to_string(),
@@ -1625,37 +1637,38 @@ mod tests {
         assert_eq!(
             suggest_export_filename(
                 &make(
+                    "mediateur",
                     "Quels laboratoires travaillent sur l'IA à l'UT ?",
-                    Some("Titre : \"Laboratoires en IA à l'Université de Toulouse.\"")
+                    Some("Titre : \"L'intelligence artificielle dans les laboratoires de l'UT.\"")
                 ),
                 ExportFormat::Pdf
             ),
-            "saps-ut-laboratoires-ia-universite-toulouse.pdf"
+            "saps-ut-intelligence-artificielle-laboratoires-mediateur.pdf"
         );
         assert_eq!(
             suggest_export_filename(
-                &make("Quels laboratoires travaillent sur l'IA à l'UT ?", None),
+                &make("elu", "Quels laboratoires travaillent sur l'IA à l'UT ?", None),
                 ExportFormat::Pdf
             ),
-            "saps-ut-laboratoires-ia-ut.pdf"
+            "saps-ut-laboratoires-ia-elu.pdf"
         );
         assert_eq!(
             suggest_export_filename(
-                &make("Quelles expertises locales sur la gestion de l'eau et les délibérations récentes ?", None),
+                &make("elu", "Quelles expertises locales sur la gestion de l'eau et les délibérations récentes ?", None),
                 ExportFormat::Odt
             ),
-            "saps-ut-expertises-locales-gestion-eau-deliberations.odt"
+            "saps-ut-expertises-locales-gestion-eau-elu.odt"
         );
         assert_eq!(
             suggest_export_filename(
-                &make("Quels laboratoires travaillent sur l'IA et l'environnement sans projet SAPS ?", None),
+                &make("mediateur", "Quels laboratoires travaillent sur l'IA et l'environnement sans projet SAPS ?", None),
                 ExportFormat::Markdown
             ),
-            "saps-ut-laboratoires-ia-environnement-sans-projet-saps.md"
+            "saps-ut-laboratoires-ia-environnement-sans-projet-mediateur.md"
         );
         assert_eq!(
-            suggest_export_filename(&make("   ???   ", None), ExportFormat::Pdf),
-            "saps-ut-synthese.pdf"
+            suggest_export_filename(&make("mediateur", "   ???   ", None), ExportFormat::Pdf),
+            "saps-ut-synthese-mediateur.pdf"
         );
     }
 }
