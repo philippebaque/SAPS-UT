@@ -1,17 +1,19 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use saps_harvester::Client;
 use saps_harvester::albert::{
     get_collection_status_with_auth, push_to_albert_with_auth, query_albert_rag_with_auth,
     AlbertCollectionStatus, AlbertRagResult, DEFAULT_COLLECTION_NAME,
 };
 use saps_harvester::harvester::{build_http_client, run_harvest, HarvestSummary};
+use saps_harvester::updater::{check_latest_release, get_app_info, AppInfo, UpdateCheckResult};
+use saps_harvester::Client;
 use serde::{Deserialize, Serialize};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Mutex;
-use tauri::{Manager, State};
+use tauri::{AppHandle, Manager, State};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct DesktopConfig {
@@ -26,6 +28,7 @@ struct DesktopConfigView {
     collection: String,
     data_dir: String,
     has_local_data: bool,
+    app_info: AppInfo,
 }
 
 struct AppState {
@@ -36,13 +39,23 @@ struct AppState {
 }
 
 fn load_key_from_instance_script() -> Option<String> {
-    let content = fs::read_to_string("instance_albert.sh").ok()?;
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if let Some(rest) = trimmed.strip_prefix("export ALBERT_API_KEY=") {
-            let unquoted = rest.trim().trim_matches('"').trim_matches('\'');
-            if !unquoted.is_empty() {
-                return Some(unquoted.to_string());
+    let candidates = [
+        PathBuf::from("instance_albert.sh"),
+        env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("instance_albert.sh")))
+            .unwrap_or_default(),
+    ];
+    for path in candidates {
+        if let Ok(content) = fs::read_to_string(&path) {
+            for line in content.lines() {
+                let trimmed = line.trim();
+                if let Some(rest) = trimmed.strip_prefix("export ALBERT_API_KEY=") {
+                    let unquoted = rest.trim().trim_matches('"').trim_matches('\'');
+                    if !unquoted.is_empty() {
+                        return Some(unquoted.to_string());
+                    }
+                }
             }
         }
     }
@@ -102,6 +115,7 @@ fn mask_key(key: &str) -> String {
 
 #[tauri::command]
 fn get_desktop_config(state: State<'_, AppState>) -> DesktopConfigView {
+    eprintln!("[SAPS-ALBERT] IPC get_desktop_config");
     let key = effective_api_key(None, &state);
     let collection = state
         .config
@@ -119,6 +133,7 @@ fn get_desktop_config(state: State<'_, AppState>) -> DesktopConfigView {
         collection,
         data_dir: out_dir.display().to_string(),
         has_local_data,
+        app_info: get_app_info(),
     }
 }
 
@@ -187,7 +202,14 @@ async fn ask_albert(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(String::from)
-        .unwrap_or_else(|| DEFAULT_COLLECTION_NAME.to_string());
+        .unwrap_or_else(|| {
+            state
+                .config
+                .lock()
+                .ok()
+                .map(|c| c.collection.clone())
+                .unwrap_or_else(|| DEFAULT_COLLECTION_NAME.to_string())
+        });
     let key = effective_api_key(api_key.as_deref(), &state);
 
     query_albert_rag_with_auth(
@@ -222,12 +244,21 @@ async fn push_albert_cmd(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(String::from)
-        .unwrap_or_else(|| DEFAULT_COLLECTION_NAME.to_string());
+        .unwrap_or_else(|| {
+            state
+                .config
+                .lock()
+                .ok()
+                .map(|c| c.collection.clone())
+                .unwrap_or_else(|| DEFAULT_COLLECTION_NAME.to_string())
+        });
     let key = effective_api_key(api_key.as_deref(), &state);
     let out_dir = effective_output_dir(&state);
 
     if !out_dir.join("albert_laboratoires.json").exists() {
-        return Err("Aucune donnée locale trouvée. Lancez d'abord « Moissonner les données ».".to_string());
+        return Err(
+            "Aucune donnée locale trouvée. Lancez d'abord « Moissonner les données ».".to_string(),
+        );
     }
 
     push_to_albert_with_auth(&state.client, &out_dir, &col, replace, key.as_deref(), None)
@@ -235,6 +266,30 @@ async fn push_albert_cmd(
         .map_err(|e| e.to_string())?;
 
     Ok(format!("Collection '{}' indexée avec succès dans Albert.", col))
+}
+
+#[tauri::command]
+async fn check_for_updates(state: State<'_, AppState>) -> Result<UpdateCheckResult, String> {
+    Ok(check_latest_release(&state.client).await)
+}
+
+#[tauri::command]
+fn open_download_and_quit(url: String, app: AppHandle) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("https://github.com/philippebaque/SAPS-ALBERT") {
+        return Err("URL de téléchargement non autorisée.".to_string());
+    }
+
+    #[cfg(target_os = "macos")]
+    let spawn_res = Command::new("open").arg(trimmed).spawn();
+    #[cfg(target_os = "windows")]
+    let spawn_res = Command::new("cmd").args(["/C", "start", "", trimmed]).spawn();
+    #[cfg(target_os = "linux")]
+    let spawn_res = Command::new("xdg-open").arg(trimmed).spawn();
+
+    spawn_res.map_err(|e| format!("Impossible d'ouvrir le navigateur : {}", e))?;
+    app.exit(0);
+    Ok(())
 }
 
 fn main() {
@@ -268,6 +323,8 @@ fn main() {
             ask_albert,
             run_harvest_cmd,
             push_albert_cmd,
+            check_for_updates,
+            open_download_and_quit,
         ])
         .run(tauri::generate_context!())
         .expect("Erreur au démarrage de l'application SAPS-ALBERT");

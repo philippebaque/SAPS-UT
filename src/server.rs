@@ -1,4 +1,5 @@
 use crate::albert::{get_collection_status, query_albert_rag};
+use crate::updater::{check_latest_release, get_app_info};
 use anyhow::{Context, Result};
 use reqwest::Client;
 use serde::Deserialize;
@@ -116,6 +117,26 @@ async fn handle_connection(
                 "200 OK",
                 "application/javascript; charset=utf-8",
                 APP_JS.as_bytes(),
+            )
+            .await?;
+        }
+        ("GET", "/api/info") => {
+            let info = get_app_info();
+            write_http_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                serde_json::to_vec(&info)?.as_slice(),
+            )
+            .await?;
+        }
+        ("GET", "/api/check-update") => {
+            let upd = check_latest_release(&client).await;
+            write_http_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                serde_json::to_vec(&upd)?.as_slice(),
             )
             .await?;
         }

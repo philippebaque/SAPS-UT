@@ -1,6 +1,6 @@
 [package]
 name = "saps-albert-desktop"
-version = "1.0.0"
+version = "1.2.0"
 description = "Application desktop SAPS-ALBERT — Aide à la décision (Université de Toulouse / COMUE)"
 authors = ["Philippe BAQUÉ"]
 edition = "2021"

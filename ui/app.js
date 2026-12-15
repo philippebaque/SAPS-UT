@@ -1,8 +1,12 @@
-const tauriInvoke =
-  (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) ||
-  (window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke) ||
-  null;
-const isTauri = Boolean(tauriInvoke);
+function getTauriInvoke() {
+  if (window.__TAURI__ && window.__TAURI__.core && window.__TAURI__.core.invoke) {
+    return window.__TAURI__.core.invoke;
+  }
+  if (window.__TAURI_INTERNALS__ && window.__TAURI_INTERNALS__.invoke) {
+    return window.__TAURI_INTERNALS__.invoke;
+  }
+  return null;
+}
 
 const PRESETS = {
   mediateur: [
@@ -26,6 +30,7 @@ const ROLE_HINTS = {
 
 let currentRole = "mediateur";
 let lastRawMarkdown = "";
+let pendingDownloadUrl = "";
 const history = JSON.parse(localStorage.getItem("saps_albert_history") || "[]");
 
 const roleButtons = document.querySelectorAll(".role-btn");
@@ -43,10 +48,20 @@ const sourcesGrid = document.getElementById("sourcesGrid");
 const sourcesSummary = document.getElementById("sourcesSummary");
 
 const settingsToggleBtn = document.getElementById("settingsToggleBtn");
+const helpToggleBtn = document.getElementById("helpToggleBtn");
+const closeSettingsBtn = document.getElementById("closeSettingsBtn");
+const closeHelpBtn = document.getElementById("closeHelpBtn");
 const desktopPanel = document.getElementById("desktopPanel");
+const helpPanel = document.getElementById("helpPanel");
 const apiKeyInput = document.getElementById("apiKeyInput");
 const defaultColInput = document.getElementById("defaultColInput");
 const desktopMsg = document.getElementById("desktopMsg");
+
+const updateModal = document.getElementById("updateModal");
+const updateMessage = document.getElementById("updateMessage");
+const updateNotes = document.getElementById("updateNotes");
+const updateLaterBtn = document.getElementById("updateLaterBtn");
+const updateDownloadBtn = document.getElementById("updateDownloadBtn");
 
 function escapeHtml(str) {
   return String(str)
@@ -215,6 +230,77 @@ roleButtons.forEach(btn => {
   btn.addEventListener("click", () => setRole(btn.dataset.role));
 });
 
+function togglePanel(panel, show) {
+  const isVisible = panel.style.display === "block";
+  const next = typeof show === "boolean" ? show : !isVisible;
+  panel.style.display = next ? "block" : "none";
+}
+
+settingsToggleBtn.addEventListener("click", () => {
+  togglePanel(helpPanel, false);
+  togglePanel(desktopPanel);
+});
+closeSettingsBtn.addEventListener("click", () => togglePanel(desktopPanel, false));
+
+helpToggleBtn.addEventListener("click", () => {
+  togglePanel(desktopPanel, false);
+  togglePanel(helpPanel);
+});
+closeHelpBtn.addEventListener("click", () => togglePanel(helpPanel, false));
+
+function showUpdatePopup(upd) {
+  pendingDownloadUrl = upd.download_url || "https://github.com/philippebaque/SAPS-ALBERT/releases";
+  updateMessage.textContent = upd.message || `Une nouvelle version (${upd.latest_version}) est disponible.`;
+  if (upd.release_notes) {
+    updateNotes.textContent = upd.release_notes;
+    updateNotes.style.display = "block";
+  } else {
+    updateNotes.style.display = "none";
+  }
+  updateModal.classList.add("open");
+}
+
+updateLaterBtn.addEventListener("click", () => {
+  updateModal.classList.remove("open");
+});
+
+updateDownloadBtn.addEventListener("click", async () => {
+  const invoke = getTauriInvoke();
+  const url = pendingDownloadUrl || "https://github.com/philippebaque/SAPS-ALBERT/releases";
+  if (invoke) {
+    try {
+      await invoke("open_download_and_quit", { url });
+    } catch (err) {
+      updateMessage.textContent = `Erreur : ${err}`;
+    }
+  } else {
+    window.open(url, "_blank", "noopener");
+    updateModal.classList.remove("open");
+  }
+});
+
+async function checkUpdates(manual) {
+  const invoke = getTauriInvoke();
+  try {
+    let upd;
+    if (invoke) {
+      upd = await invoke("check_for_updates");
+    } else {
+      const resp = await fetch("/api/check-update");
+      upd = await resp.json();
+    }
+    if (upd && upd.update_available) {
+      showUpdatePopup(upd);
+    } else if (manual && upd) {
+      desktopMsg.textContent = upd.message || "Aucune mise à jour disponible.";
+    }
+  } catch (err) {
+    if (manual) {
+      desktopMsg.textContent = `Erreur vérification mise à jour : ${err}`;
+    }
+  }
+}
+
 function displayResult(data, elapsedSec) {
   lastRawMarkdown = data.answer || "";
   resultCard.style.display = "block";
@@ -261,6 +347,7 @@ function displayResult(data, elapsedSec) {
 }
 
 async function runQuery() {
+  const invoke = getTauriInvoke();
   const question = questionInput.value.trim();
   const collection = collectionInput.value.trim() || "SAPS Toulouse";
   if (!question) {
@@ -276,8 +363,8 @@ async function runQuery() {
 
   try {
     let data;
-    if (isTauri) {
-      data = await tauriInvoke("ask_albert", {
+    if (invoke) {
+      data = await invoke("ask_albert", {
         question,
         role: currentRole,
         collection,
@@ -327,13 +414,29 @@ document.getElementById("copyBtn").addEventListener("click", async () => {
   setTimeout(() => { btn.textContent = "Copier Markdown"; }, 1600);
 });
 
+document.getElementById("printBtn").addEventListener("click", () => window.print());
+
+function applyAppInfo(info) {
+  if (!info) return;
+  const badge = document.getElementById("headerVerBadge");
+  if (badge) badge.textContent = `v${info.version}`;
+  const footer = document.getElementById("appFooter");
+  if (footer) {
+    footer.innerHTML =
+      `SAPS-ALBERT <strong>v${escapeHtml(info.version)}</strong> (${escapeHtml(info.date)}) · ` +
+      `© ${escapeHtml(info.year)} <strong>${escapeHtml(info.author)}</strong> — ` +
+      `<a href="mailto:${escapeHtml(info.email)}">${escapeHtml(info.email)}</a>`;
+  }
+}
+
 async function loadStatus() {
+  const invoke = getTauriInvoke();
   const dot = document.getElementById("statusDot");
   const text = document.getElementById("statusText");
   try {
     let st;
-    if (isTauri) {
-      st = await tauriInvoke("check_status", {
+    if (invoke) {
+      st = await invoke("check_status", {
         collection: collectionInput.value.trim() || null,
         apiKey: apiKeyInput.value.trim() || null
       });
@@ -351,8 +454,8 @@ async function loadStatus() {
     } else {
       dot.className = "dot err";
       text.textContent = st.error || "Albert non configuré";
-      if (isTauri) {
-        desktopPanel.style.display = "block";
+      if (invoke) {
+        togglePanel(desktopPanel, true);
       }
     }
   } catch (e) {
@@ -361,31 +464,46 @@ async function loadStatus() {
   }
 }
 
-async function initDesktopControls() {
-  if (!isTauri) return;
-  settingsToggleBtn.style.display = "inline-block";
-  settingsToggleBtn.addEventListener("click", () => {
-    const visible = desktopPanel.style.display === "block";
-    desktopPanel.style.display = visible ? "none" : "block";
-  });
+async function initDesktopOrWeb() {
+  const invoke = getTauriInvoke();
+  if (!invoke) {
+    try {
+      const info = await (await fetch("/api/info")).json();
+      applyAppInfo(info);
+    } catch (_) {}
+    document.getElementById("saveCfgBtn").style.display = "none";
+    document.getElementById("harvestBtn").style.display = "none";
+    document.getElementById("pushBtn").style.display = "none";
+    apiKeyInput.disabled = true;
+    apiKeyInput.placeholder = "Mode Web CLI : jeton lu depuis ALBERT_API_KEY / instance_albert.sh";
+    document.getElementById("checkUpdateBtn").addEventListener("click", () => checkUpdates(true));
+    return;
+  }
 
   try {
-    const cfg = await tauriInvoke("get_desktop_config");
+    const cfg = await invoke("get_desktop_config");
+    applyAppInfo(cfg.app_info);
     if (cfg.collection) {
       collectionInput.value = cfg.collection;
       defaultColInput.value = cfg.collection;
     }
     if (cfg.has_api_key) {
       apiKeyInput.placeholder = `Clé configurée (${cfg.api_key_masked})`;
+      desktopMsg.textContent = cfg.has_local_data
+        ? `Clé API prête · Données locales prêtes (${cfg.data_dir}).`
+        : `Clé API prête · Aucune donnée locale dans ${cfg.data_dir}.`;
+    } else {
+      togglePanel(desktopPanel, true);
+      desktopMsg.textContent = "Renseignez votre jeton ALBERT_API_KEY puis cliquez sur « Enregistrer la configuration ».";
     }
-    desktopMsg.textContent = cfg.has_local_data
-      ? `Données locales prêtes (${cfg.data_dir}).`
-      : `Aucune donnée locale dans ${cfg.data_dir} — utilisez « Moissonner les données » si besoin.`;
-  } catch (_) {}
+  } catch (err) {
+    togglePanel(desktopPanel, true);
+    desktopMsg.textContent = `Initialisation : ${err}`;
+  }
 
   document.getElementById("saveCfgBtn").addEventListener("click", async () => {
     try {
-      const cfg = await tauriInvoke("save_desktop_config", {
+      const cfg = await invoke("save_desktop_config", {
         apiKey: apiKeyInput.value.trim() || null,
         collection: defaultColInput.value.trim() || null
       });
@@ -406,7 +524,7 @@ async function initDesktopControls() {
     btn.disabled = true;
     desktopMsg.textContent = "Moissonnage en cours (AureHAL, HAL, ANR SAPS, scanR, Toulouse Métropole)…";
     try {
-      const sum = await tauriInvoke("run_harvest_cmd");
+      const sum = await invoke("run_harvest_cmd");
       desktopMsg.textContent =
         `Moissonnage terminé : ${sum.labs} labos, ${sum.researchers} chercheurs, ${sum.saps_projects} projets SAPS, ${sum.deliberations} délibérations (${sum.output_dir}).`;
     } catch (err) {
@@ -421,7 +539,7 @@ async function initDesktopControls() {
     btn.disabled = true;
     desktopMsg.textContent = "Indexation des fiches vers Albert API en cours…";
     try {
-      const msg = await tauriInvoke("push_albert_cmd", {
+      const msg = await invoke("push_albert_cmd", {
         collection: defaultColInput.value.trim() || collectionInput.value.trim() || null,
         replace: true,
         apiKey: apiKeyInput.value.trim() || null
@@ -434,13 +552,14 @@ async function initDesktopControls() {
       btn.disabled = false;
     }
   });
+
+  document.getElementById("checkUpdateBtn").addEventListener("click", () => checkUpdates(true));
 }
 
 renderPresets();
 renderHistory();
 (async () => {
-  await initDesktopControls();
+  await initDesktopOrWeb();
   await loadStatus();
+  setTimeout(() => checkUpdates(false), 1500);
 })();
-
-document.getElementById("printBtn").addEventListener("click", () => window.print());
