@@ -11,7 +11,7 @@ Plateforme d’aide à la décision **Science Avec et Pour la Société (SAPS)**
 ## Télécharger l’application Desktop (macOS, Windows, Linux)
 
 Les installateurs précompilés sont publiés dans la rubrique **Releases** du dépôt :
-👉 **https://github.com/philippebaque/saps-ut/releases**
+ **https://github.com/philippebaque/saps-ut/releases**
 
 | Système | Fichiers à télécharger dans la dernière release | Installation |
 | :--- | :--- | :--- |
