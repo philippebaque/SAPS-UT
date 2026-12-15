@@ -13,6 +13,7 @@ use tokio::net::{TcpListener, TcpStream};
 const INDEX_HTML: &str = include_str!("../ui/index.html");
 const STYLES_CSS: &str = include_str!("../ui/styles.css");
 const APP_JS: &str = include_str!("../ui/app.js");
+const FAVICON_SVG: &str = include_str!("../ui/favicon.svg");
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 
 #[derive(Deserialize)]
@@ -138,6 +139,15 @@ async fn handle_connection(
                 "200 OK",
                 "application/javascript; charset=utf-8",
                 APP_JS.as_bytes(),
+            )
+            .await?;
+        }
+        ("GET", "/favicon.svg") => {
+            write_http_response(
+                &mut stream,
+                "200 OK",
+                "image/svg+xml; charset=utf-8",
+                FAVICON_SVG.as_bytes(),
             )
             .await?;
         }

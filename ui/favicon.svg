@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <!-- Palette officielle Université de Toulouse (Logo-UT.svg : #611313 -> #e93328, #fff9f7) -->
+    <linearGradient id="utBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#5a0000"/>
+      <stop offset="22%" stop-color="#611313"/>
+      <stop offset="68%" stop-color="#b5231e"/>
+      <stop offset="100%" stop-color="#e93328"/>
+    </linearGradient>
+
+    <radialGradient id="utGlow" cx="44%" cy="42%" r="55%">
+      <stop offset="0%" stop-color="#fc493c" stop-opacity="0.38"/>
+      <stop offset="65%" stop-color="#611313" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#5a0000" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="lensGlass" x1="15%" y1="15%" x2="85%" y2="85%">
+      <stop offset="0%" stop-color="#7c1816" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#3f0909" stop-opacity="0.86"/>
+    </linearGradient>
+
+    <linearGradient id="frameWhite" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="100%" stop-color="#ffe7e3"/>
+    </linearGradient>
+
+    <filter id="softShadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="14" stdDeviation="18" flood-color="#2c0404" flood-opacity="0.38"/>
+    </filter>
+  </defs>
+
+  <!-- Fond macOS squircle aux couleurs UT -->
+  <rect x="84" y="84" width="856" height="856" rx="198" fill="url(#utBg)"/>
+  <rect x="84" y="84" width="856" height="856" rx="198" fill="url(#utGlow)"/>
+  <rect x="88" y="88" width="848" height="848" rx="194" fill="none" stroke="#fff9f7" stroke-opacity="0.18" stroke-width="5"/>
+
+  <!-- Orbites scientifiques subtiles en arrière-plan (recherche & connaissance) -->
+  <g fill="none" stroke="#fff9f7" stroke-opacity="0.16" stroke-width="10">
+    <ellipse cx="465" cy="465" rx="315" ry="138" transform="rotate(-28 465 465)"/>
+    <ellipse cx="465" cy="465" rx="315" ry="138" transform="rotate(34 465 465)"/>
+  </g>
+  <circle cx="722" cy="316" r="14" fill="#fff9f7" fill-opacity="0.45"/>
+  <circle cx="232" cy="596" r="12" fill="#fff9f7" fill-opacity="0.35"/>
+
+  <!-- Groupe principal : Loupe de recherche + Réseau d'expertise -->
+  <g filter="url(#softShadow)">
+    <!-- Manche de la loupe -->
+    <line x1="600" y1="600" x2="758" y2="758" stroke="url(#frameWhite)" stroke-width="68" stroke-linecap="round"/>
+    <line x1="598" y1="598" x2="646" y2="646" stroke="#e93328" stroke-width="68" stroke-linecap="butt"/>
+    <line x1="598" y1="598" x2="646" y2="646" stroke="#fff9f7" stroke-opacity="0.25" stroke-width="68" stroke-linecap="butt"/>
+
+    <!-- Verre et anneau de la loupe -->
+    <circle cx="448" cy="448" r="208" fill="url(#lensGlass)" stroke="url(#frameWhite)" stroke-width="50"/>
+
+    <!-- Reflet optique haut-gauche dans la lentille -->
+    <path d="M 304 398 A 152 152 0 0 1 404 298" fill="none" stroke="#ffffff" stroke-opacity="0.34" stroke-width="16" stroke-linecap="round"/>
+
+    <!-- Constellation de chercheurs / laboratoires interconnectés dans la lentille -->
+    <g stroke="#ffb3a7" stroke-width="12" stroke-linecap="round">
+      <line x1="350" y1="388" x2="546" y2="388"/>
+      <line x1="350" y1="388" x2="448" y2="562"/>
+      <line x1="546" y1="388" x2="448" y2="562"/>
+      <line x1="350" y1="388" x2="448" y2="452"/>
+      <line x1="546" y1="388" x2="448" y2="452"/>
+      <line x1="448" y1="562" x2="448" y2="452"/>
+    </g>
+
+    <!-- Nœuds chercheurs / unités de recherche -->
+    <circle cx="350" cy="388" r="27" fill="#fff9f7"/>
+    <circle cx="350" cy="388" r="11" fill="#e93328"/>
+
+    <circle cx="546" cy="388" r="27" fill="#fff9f7"/>
+    <circle cx="546" cy="388" r="11" fill="#e93328"/>
+
+    <circle cx="448" cy="562" r="27" fill="#fff9f7"/>
+    <circle cx="448" cy="562" r="11" fill="#e93328"/>
+
+    <!-- Étoile centrale de découverte / expertise scientifique -->
+    <path d="M 448 394 C 452 434 466 448 506 452 C 466 456 452 470 448 510 C 444 470 430 456 390 452 C 430 448 444 434 448 394 Z" fill="#fff9f7"/>
+    <circle cx="448" cy="452" r="13" fill="#e93328"/>
+  </g>
+</svg>
