@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Autorisations par défaut de la fenêtre SAPS-ALBERT",
+  "description": "Autorisations par défaut de la fenêtre SAPS-UT",
   "windows": ["main"],
   "permissions": ["core:default", "dialog:default"]
 }

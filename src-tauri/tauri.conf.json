@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "SAPS-ALBERT",
-  "version": "1.3.2",
-  "identifier": "fr.univ-toulouse.saps-albert",
+  "productName": "SAPS-UT",
+  "version": "1.4.0",
+  "identifier": "fr.univ-toulouse.saps-ut",
   "build": {
     "frontendDist": "../ui"
   },
@@ -10,7 +10,7 @@
     "withGlobalTauri": true,
     "windows": [
       {
-        "title": "SAPS-ALBERT — Aide à la décision (Université de Toulouse)",
+        "title": "SAPS-UT — Aide à la décision (Université de Toulouse)",
         "width": 1220,
         "height": 860,
         "minWidth": 840,

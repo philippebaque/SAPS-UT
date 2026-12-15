@@ -281,7 +281,7 @@ async fn handle_connection(
     Ok(())
 }
 
-/// Démarre le serveur HTTP local embarquant l'interface HTML SAPS-ALBERT.
+/// Démarre le serveur HTTP local embarquant l'interface HTML SAPS-UT.
 pub async fn serve_web_ui(
     client: Client,
     port: u16,
@@ -292,7 +292,7 @@ pub async fn serve_web_ui(
         .await
         .with_context(|| format!("Impossible d'écouter sur {}", addr))?;
 
-    println!("Interface Web SAPS-ALBERT démarrée :");
+    println!("Interface Web SAPS-UT démarrée :");
     println!("  -> http://{}", addr);
     println!("  -> Collection par défaut : '{}'", default_collection);
     println!("  -> Ctrl+C pour arrêter.");

@@ -1,67 +1,223 @@
-# SAPS-ALBERT (`saps_harvester`)
+# SAPS-UT (`saps_harvester`)
 
-Moissonneur Rust asynchrone et client RAG pour **Albert API** (DINUM), conçu pour alimenter une plateforme d’aide à la décision **Science Avec et Pour la Société (SAPS)** sur le périmètre de l’**Université de Toulouse / COMUE** :
+Plateforme d’aide à la décision **Science Avec et Pour la Société (SAPS)** pour l’**Université de Toulouse / COMUE**, combinant un moissonneur Rust asynchrone, un client RAG **Albert API** (DINUM), une interface Web et une application Desktop multiplateforme (Rust + Tauri v2) :
 
-- **Vue Élu** : synthèse des consensus scientifiques, leviers d’action publique et rapprochement avec les délibérations de Toulouse Métropole.
+- **Vue Élu / Décideur** : synthèse des consensus scientifiques locaux, leviers d’action publique et rapprochement avec les délibérations de Toulouse Métropole.
 - **Vue Médiateur SAPS** : identification des experts (IdHAL), des laboratoires (RNSR/UMR), des projets financés et repérage des *« trous dans la raquette »* (`has_anr_saps: false`).
+- **Titrage & exports directs** : génération automatique d’un titre court et représentatif via Albert API, puis sauvegarde directe en **PDF**, **ODT** (LibreOffice / Word) et **Markdown**.
 
-## Sources moissonnées
+---
+
+## Télécharger l’application Desktop (macOS, Windows, Linux)
+
+Les installateurs précompilés sont publiés dans la rubrique **Releases** du dépôt :
+👉 **https://github.com/philippebaque/saps-ut/releases**
+
+| Système | Fichiers à télécharger dans la dernière release | Installation |
+| :--- | :--- | :--- |
+| **macOS (Apple Silicon M1–M4)** | `SAPS-UT_*_aarch64.dmg` (ou `SAPS-UT_*_universal.dmg`) | Ouvrir le `.dmg` et glisser `SAPS-UT.app` dans `/Applications`. |
+| **macOS (Intel)** | `SAPS-UT_*_x64.dmg` (ou `SAPS-UT_*_universal.dmg`) | Ouvrir le `.dmg` et glisser `SAPS-UT.app` dans `/Applications`. |
+| **Windows (64 bits)** | `SAPS-UT_*_x64-setup.exe` ou `SAPS-UT_*_x64_en-US.msi` | Lancer l’installateur et suivre l’assistant Windows. |
+| **Linux (Debian / Ubuntu)** | `SAPS-UT_*_amd64.deb` | `sudo apt install ./SAPS-UT_*_amd64.deb` |
+| **Linux (autres distributions)** | `SAPS-UT_*_amd64.AppImage` | `chmod +x SAPS-UT_*_amd64.AppImage && ./SAPS-UT_*_amd64.AppImage` |
+
+> **Note macOS (Gatekeeper) :** si l’application n’est pas signée/notarisée avec un certificat Apple Developer payant, macOS peut afficher un avertissement au premier lancement. Faites un **clic droit → Ouvrir** sur `SAPS-UT.app`, ou exécutez dans le Terminal :
+> ```bash
+> xattr -cr /Applications/SAPS-UT.app
+> ```
+> De la même façon sous Windows, cliquez sur *Informations complémentaires → Exécuter quand même* si SmartScreen s’affiche.
+
+### Premier démarrage de l’application Desktop
+
+1. Cliquez sur **⚙ Paramètres** en haut à gauche.
+2. Renseignez votre jeton **`ALBERT_API_KEY`** (obtenu via ProConnect sur `https://ia.numerique.gouv.fr/outils-ia/albert-api/` / `https://albert.playground.etalab.gouv.fr`) puis cliquez sur **Enregistrer**.
+3. Optionnel : cliquez sur **Moissonner les données** puis **Indexer dans Albert** si vous souhaitez reconstruire ou mettre à jour la collection locale.
+4. Utilisez le bouton **? Aide** à tout moment pour consulter le mode d’emploi et les bonnes pratiques de sécurité pour votre clé API.
+
+---
+
+## Sources ouvertes moissonnées
 
 1. **AureHAL** (`api.archives-ouvertes.fr/ref/structure/`) : unités de recherche du site toulousain (regroupement `VALID` / `OLD` par RNSR ou code UMR/UR).
-2. **HAL** (`api.archives-ouvertes.fr/search/`) : publications 2022–2026 (`labStructRnsrIdExt_s`, `labStructId_i`) et attribution des chercheurs affiliés (`structHasAuthIdHal_fs`, `authFullNameIdHal_fs`).
+2. **HAL** (`api.archives-ouvertes.fr/search/`) : publications 2022–2026 (`labStructRnsrIdExt_s`, `labStructId_i`) et chercheurs affiliés (`structHasAuthIdHal_fs`, `authFullNameIdHal_fs`).
 3. **Data ANR SAPS** (`data.anr.fr`, jeux `saps-projets` + `saps-partenaires`) : projets SAPS nationaux et toulousains rapprochés des laboratoires.
 4. **scanR / #dataESR** (`data.enseignementsup-recherche.gouv.fr`, `export-des-financements-exposes-dans-scanr`) : financements récents ANR et Horizon Europe par RNSR.
 5. **Open Data Toulouse Métropole** (`data.toulouse-metropole.fr`) : délibérations 2023–2026 sur les compétences sociétales, environnementales et territoriales.
 
-## Compilation
+---
+
+## Utilisation en ligne de commande (CLI), script Bash & serveur local
+
+### Compilation du binaire CLI (`saps_harvester`)
 
 ```bash
 cargo build --release
 ```
 
-## Utilisation
+### 1. Script Bash tout-en-un (`instance_albert.sh`)
 
-### 1. Moissonnage (`harvest`)
+Copiez le modèle fourni et renseignez votre clé Albert API (`instance_albert.sh` est ignoré par Git) :
 
 ```bash
-./target/release/saps_harvester harvest
+cp instance_albert.sh.example instance_albert.sh
+chmod 700 instance_albert.sh
+# Éditer instance_albert.sh pour y placer export ALBERT_API_KEY="sk-..."
+./instance_albert.sh
 ```
 
-Génère dans `output_albert/` :
-- `albert_laboratoires.json`
-- `albert_chercheurs.json`
-- `albert_projets_saps.json`
-- `albert_territorial_toulouse.json`
-- `albert_prompts.json`
-
-### 2. Indexation dans Albert API (`push-albert`)
+### 2. Commandes CLI unitaires (`harvest`, `push-albert`, `ask`)
 
 ```bash
 export ALBERT_API_KEY="votre_jeton_bearer_proconnect"
+
+# Moissonnage -> génère output_albert/*.json
+./target/release/saps_harvester harvest
+
+# Indexation dans Albert API
 ./target/release/saps_harvester push-albert --collection "SAPS Toulouse" --replace
-```
 
-### 3. Interrogation RAG en ligne de commande (`ask`) — conservé via `instance_albert.sh`
-
-```bash
-./instance_albert.sh
-# ou directement :
+# Interrogation RAG directe en CLI
 ./target/release/saps_harvester ask --role elu "Quelles expertises locales sur la gestion de l'eau ?"
 ./target/release/saps_harvester ask --role mediateur "Quels laboratoires travaillent sur l'IA à l'UT ?"
 ```
 
-### 4. Interface Web HTML (`serve` / `serve_albert.sh`)
+### 3. Serveur Web local (`serve` / `serve_albert.sh`)
+
+Pour utiliser l’interface HTML dans votre navigateur sur votre poste :
 
 ```bash
 ./serve_albert.sh --port 8080
-# puis ouvrir http://127.0.0.1:8080
+# ou directement :
+./target/release/saps_harvester serve --port 8080 --collection "SAPS Toulouse"
 ```
 
-L’interface web charge automatiquement la clé `ALBERT_API_KEY` depuis `instance_albert.sh` (s’il est présent) ou depuis l’environnement, propose le sélecteur **Vue Médiateur SAPS / Vue Élu**, des questions types, le rendu Markdown lisible (tableaux, titres, listes, sauvegarde directe en **PDF**, **ODT** et **Markdown**) et le détail des sources vérifiées utilisées par Albert.
+Ouvrez ensuite **http://127.0.0.1:8080**. Le script [serve_albert.sh](serve_albert.sh) lit automatiquement `ALBERT_API_KEY` depuis `instance_albert.sh` (ou depuis votre environnement).
 
-### 5. Application Desktop multiplateforme (Rust + Tauri v2)
+---
 
-Le dossier [src-tauri/](src-tauri/) embarque la même logique Rust (`saps_harvester` en bibliothèque) et la même interface (`ui/index.html`) dans une application native pour **macOS (Apple Silicon, Intel et Universal)**, **Windows** et **Linux**, avec saisie/sauvegarde de `ALBERT_API_KEY`, moissonnage et indexation intégrés.
+## Déployer SAPS-UT sur un serveur Web partagé (pour les utilisateurs sans application installée)
+
+Pour mettre l’outil à disposition d’élus, de médiateurs ou d’équipes qui n’installent pas l’application Desktop sur leur poste, la méthode recommandée consiste à héberger **`saps_harvester serve`** sur un serveur Linux (VM institutionnelle, Debian/Ubuntu) derrière un **reverse proxy HTTPS**.
+
+### Architecture et principes de sécurité
+
+- **Écoute locale uniquement :** `saps_harvester serve` écoute volontairement sur `127.0.0.1:<port>` afin de ne jamais être exposé en clair sur Internet.
+- **Clé `ALBERT_API_KEY` côté serveur :** la clé API reste stockée dans un fichier d’environnement serveur (`chmod 600`), **jamais transmise au navigateur** des utilisateurs.
+- **Contrôle d’accès recommandé :** chaque requête consomme du quota Albert API ; protégez impérativement l’accès HTTP via le reverse proxy (SSO établissement / OIDC / Shibboleth / LemonLDAP::NG, ou a minima authentification HTTP + restriction IP / VPN de l’Université de Toulouse ou de la COMUE).
+- **Exports directs côté navigateur :** sur la version Web, les utilisateurs téléchargent directement les synthèses en `.pdf`, `.odt` et `.md` générées par le serveur, sans plugin ni logiciel supplémentaire.
+
+### 1. Préparer le binaire et le fichier de configuration sécurisé
+
+Sur le serveur Linux (compilation sur place ou copie du binaire compilé) :
+
+```bash
+sudo useradd --system --create-home --home-dir /opt/saps-ut --shell /usr/sbin/nologin saps-ut
+sudo mkdir -p /opt/saps-ut /etc/saps-ut
+sudo cp target/release/saps_harvester /opt/saps-ut/saps_harvester
+sudo chown -R saps-ut:saps-ut /opt/saps-ut
+```
+
+Créer `/etc/saps-ut/saps-ut.env` (droits stricts `600`) :
+
+```ini
+ALBERT_API_KEY=sk-votre_cle_albert_ici
+ALBERT_BASE_URL=https://albert.api.etalab.gouv.fr/v1
+```
+
+```bash
+sudo chmod 600 /etc/saps-ut/saps-ut.env
+sudo chown saps-ut:saps-ut /etc/saps-ut/saps-ut.env
+```
+
+### 2. Service `systemd` (`/etc/systemd/system/saps-ut.service`)
+
+```ini
+[Unit]
+Description=SAPS-UT Serveur Web d'aide à la décision (Albert API)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=saps-ut
+Group=saps-ut
+WorkingDirectory=/opt/saps-ut
+EnvironmentFile=/etc/saps-ut/saps-ut.env
+ExecStart=/opt/saps-ut/saps_harvester serve --port 8080 --collection "SAPS Toulouse"
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target
+```
+
+Activation :
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now saps-ut
+sudo systemctl status saps-ut
+```
+
+### 3. Reverse Proxy HTTPS (Nginx ou Caddy)
+
+#### Option A — Nginx (avec timeout étendu pour le RAG Albert)
+
+> **Important :** le pipeline RAG (`hybrid search` + `rerank` + `openweight-large` + titrage `openweight-medium`) peut durer 15 à 45 secondes ; prévoyez `proxy_read_timeout 120s;`.
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name saps-ut.exemple.fr;
+
+    ssl_certificate     /etc/letsencrypt/live/saps-ut.exemple.fr/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/saps-ut.exemple.fr/privkey.pem;
+
+    # Protection recommandée (à remplacer idéalement par SSO / auth_request / VPN)
+    auth_basic "Accès réservé SAPS-UT";
+    auth_basic_user_file /etc/nginx/.htpasswd_saps_ut;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_connect_timeout 15s;
+        proxy_read_timeout 120s;
+        proxy_send_timeout 120s;
+    }
+}
+```
+
+#### Option B — Caddy (TLS Let’s Encrypt automatique)
+
+```caddyfile
+saps-ut.exemple.fr {
+    basic_auth {
+        utilisateur $2a$14$hash_genere_par_caddy_hash_password
+    }
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+### 4. Actualisation périodique du corpus moissonné (optionnel)
+
+La consultation Web interroge directement la collection déjà indexée dans Albert API. Pour rafraîchir automatiquement les publications HAL, projets ANR SAPS, scanR et délibérations de Toulouse Métropole (ex. chaque dimanche à 03h00), créez une tâche `cron` ou un `systemd timer` exécutant sous `saps-ut` :
+
+```bash
+set -a && source /etc/saps-ut/saps-ut.env && set +a
+cd /opt/saps-ut && ./saps_harvester harvest && ./saps_harvester push-albert --collection "SAPS Toulouse" --replace
+```
+
+---
+
+## Compilation de l’application Desktop depuis les sources
+
+Le dossier [src-tauri/](src-tauri/) embarque la bibliothèque `saps_harvester` et l’interface [ui/](ui/) dans une application native multiplateforme :
 
 ```bash
 # Build local macOS Universal (Apple Silicon + Intel)
@@ -72,6 +228,10 @@ cargo tauri build --target aarch64-apple-darwin
 cargo tauri build --target x86_64-apple-darwin
 ```
 
-Le workflow GitHub Actions [.github/workflows/release.yml](.github/workflows/release.yml) génère automatiquement les installateurs pour **macOS** (`.dmg` ARM, Intel, Universal), **Windows** (`.msi` / `.exe`) et **Linux** (`.deb` / `.AppImage`) lors du push d’un tag `v*` ou d’un déclenchement manuel.
+Le workflow GitHub Actions [.github/workflows/release.yml](.github/workflows/release.yml) génère automatiquement les installateurs pour **macOS** (`.dmg` ARM, Intel, Universal), **Windows** (`.exe` / `.msi`) et **Linux** (`.deb` / `.AppImage`) lors du push d’un tag `v*`.
 
-*(Voir [instance_albert.sh.example](instance_albert.sh.example) pour un script prêt à l’emploi ; `instance_albert.sh` est exclu par `.gitignore` afin de protéger `ALBERT_API_KEY`.)*
+*(Voir [instance_albert.sh.example](instance_albert.sh.example) pour démarrer rapidement en local ; `instance_albert.sh` est exclu par `.gitignore` afin de protéger `ALBERT_API_KEY`.)*
+
+---
+
+**Auteur :** Philippe BAQUÉ ([philippe@baque.fr](mailto:philippe@baque.fr)) · © 2026 Philippe BAQUÉ

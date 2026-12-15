@@ -1,4 +1,4 @@
-name: Build & Release SAPS-ALBERT Desktop
+name: Build & Release SAPS-UT Desktop
 
 on:
   push:
@@ -79,8 +79,8 @@ jobs:
         with:
           projectPath: .
           tagName: ${{ inputs.tag || github.ref_name }}
-          releaseName: "SAPS-ALBERT ${{ inputs.tag || github.ref_name }}"
-          releaseBody: "Installateurs natifs SAPS-ALBERT pour macOS (Apple Silicon, Intel, Universal), Windows et Linux."
+          releaseName: "SAPS-UT ${{ inputs.tag || github.ref_name }}"
+          releaseBody: "Installateurs natifs SAPS-UT pour macOS (Apple Silicon, Intel, Universal), Windows et Linux."
           releaseDraft: false
           prerelease: false
           args: ${{ matrix.args }}

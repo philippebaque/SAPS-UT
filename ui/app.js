@@ -32,7 +32,9 @@ let currentRole = "mediateur";
 let lastRawMarkdown = "";
 let lastRagResult = null;
 let pendingDownloadUrl = "";
-const history = JSON.parse(localStorage.getItem("saps_albert_history") || "[]");
+const history = JSON.parse(
+  localStorage.getItem("saps_ut_history") || localStorage.getItem("saps_albert_history") || "[]"
+);
 
 const roleButtons = document.querySelectorAll(".role-btn");
 const roleHint = document.getElementById("roleHint");
@@ -250,7 +252,7 @@ helpToggleBtn.addEventListener("click", () => {
 closeHelpBtn.addEventListener("click", () => togglePanel(helpPanel, false));
 
 function showUpdatePopup(upd) {
-  pendingDownloadUrl = upd.download_url || "https://github.com/philippebaque/SAPS-ALBERT/releases";
+  pendingDownloadUrl = upd.download_url || "https://github.com/philippebaque/saps-ut/releases";
   updateMessage.textContent = upd.message || `Une nouvelle version (${upd.latest_version}) est disponible.`;
   if (upd.release_notes) {
     updateNotes.textContent = upd.release_notes;
@@ -267,7 +269,7 @@ updateLaterBtn.addEventListener("click", () => {
 
 updateDownloadBtn.addEventListener("click", async () => {
   const invoke = getTauriInvoke();
-  const url = pendingDownloadUrl || "https://github.com/philippebaque/SAPS-ALBERT/releases";
+  const url = pendingDownloadUrl || "https://github.com/philippebaque/saps-ut/releases";
   if (invoke) {
     try {
       await invoke("open_download_and_quit", { url });
@@ -395,7 +397,7 @@ async function runQuery() {
 
     history.unshift({ role: currentRole, question, result: data });
     if (history.length > 6) history.pop();
-    localStorage.setItem("saps_albert_history", JSON.stringify(history));
+    localStorage.setItem("saps_ut_history", JSON.stringify(history));
     renderHistory();
   } catch (err) {
     errorBox.textContent = `Erreur : ${typeof err === "string" ? err : err.message}`;
@@ -465,7 +467,7 @@ async function exportDocument(format, btn) {
       const blob = await resp.blob();
       const cd = resp.headers.get("Content-Disposition") || "";
       const match = cd.match(/filename="([^"]+)"/i);
-      const filename = match ? match[1] : `saps-albert-synthese.${format}`;
+      const filename = match ? match[1] : `saps-ut-synthese.${format}`;
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
@@ -499,7 +501,7 @@ function applyAppInfo(info) {
   const footer = document.getElementById("appFooter");
   if (footer) {
     footer.innerHTML =
-      `SAPS-ALBERT <strong>v${escapeHtml(info.version)}</strong> (${escapeHtml(info.date)}) · ` +
+      `SAPS-UT <strong>v${escapeHtml(info.version)}</strong> (${escapeHtml(info.date)}) · ` +
       `© ${escapeHtml(info.year)} <strong>${escapeHtml(info.author)}</strong> — ` +
       `<a href="mailto:${escapeHtml(info.email)}">${escapeHtml(info.email)}</a>`;
   }

@@ -119,7 +119,7 @@ fn mask_key(key: &str) -> String {
 
 #[tauri::command]
 fn get_desktop_config(state: State<'_, AppState>) -> DesktopConfigView {
-    eprintln!("[SAPS-ALBERT] IPC get_desktop_config");
+    eprintln!("[SAPS-UT] IPC get_desktop_config");
     let key = effective_api_key(None, &state);
     let collection = state
         .config
@@ -323,7 +323,7 @@ async fn export_result_cmd(
 #[tauri::command]
 fn open_download_and_quit(url: String, app: AppHandle) -> Result<(), String> {
     let trimmed = url.trim();
-    if !trimmed.starts_with("https://github.com/philippebaque/SAPS-ALBERT") {
+    if !trimmed.starts_with("https://github.com/philippebaque/saps-ut") {
         return Err("URL de téléchargement non autorisée.".to_string());
     }
 
@@ -354,7 +354,17 @@ fn main() {
                 .app_data_dir()
                 .unwrap_or_else(|_| PathBuf::from("."));
             let config_path = config_dir.join("config.json");
-            let initial_config = read_saved_config(&config_path);
+            let initial_config = if config_path.exists() {
+                read_saved_config(&config_path)
+            } else if let Some(legacy_path) = config_dir
+                .parent()
+                .map(|p| p.join("fr.univ-toulouse.saps-albert").join("config.json"))
+                .filter(|p| p.exists())
+            {
+                read_saved_config(&legacy_path)
+            } else {
+                read_saved_config(&config_path)
+            };
 
             app.manage(AppState {
                 client,
@@ -376,5 +386,5 @@ fn main() {
             export_result_cmd,
         ])
         .run(tauri::generate_context!())
-        .expect("Erreur au démarrage de l'application SAPS-ALBERT");
+        .expect("Erreur au démarrage de l'application SAPS-UT");
 }

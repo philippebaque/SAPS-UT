@@ -796,7 +796,7 @@ pub async fn generate_smart_title_with_auth(
 ) -> String {
     let trimmed_q = question.trim();
     if trimmed_q.is_empty() {
-        return "Synthèse SAPS-ALBERT".to_string();
+        return "Synthèse SAPS-UT".to_string();
     }
 
     let req_fut = async {
@@ -811,7 +811,7 @@ pub async fn generate_smart_title_with_auth(
                 "messages": [
                     {
                         "role": "system",
-                        "content": "Tu génères un titre documentaire court, clair et pertinent en français (4 à 7 mots) pour nommer un rapport SAPS (Science Avec et Pour la Société). Contexte : UT désigne toujours l'Université de Toulouse. Réponds uniquement par le titre brut, sans guillemets, sans point final et sans préfixe comme 'Titre :'."
+                        "content": "Tu génères un titre documentaire court, clair et pertinent en français (4 à 7 mots) pour nommer un rapport SAPS-UT (Université de Toulouse). Contexte : UT désigne toujours l'Université de Toulouse. Réponds uniquement par le titre brut, sans guillemets, sans point final et sans préfixe comme 'Titre :'."
                     },
                     {
                         "role": "user",

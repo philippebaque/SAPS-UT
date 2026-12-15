@@ -346,14 +346,14 @@ pub fn fallback_title_from_question(question: &str) -> String {
 
     if kept.is_empty() {
         return sanitize_title_text(question)
-            .unwrap_or_else(|| "Synthèse SAPS-ALBERT".to_string());
+            .unwrap_or_else(|| "Synthèse SAPS-UT".to_string());
     }
 
     let joined = kept.join(" ");
     let mut chars = joined.chars();
     match chars.next() {
         Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
-        None => "Synthèse SAPS-ALBERT".to_string(),
+        None => "Synthèse SAPS-UT".to_string(),
     }
 }
 
@@ -374,7 +374,7 @@ pub fn suggest_export_filename(payload: &ExportPayload, fmt: ExportFormat) -> St
         .and_then(sanitize_title_text)
         .unwrap_or_else(|| payload.question.clone());
     let slug = suggest_export_slug(&source);
-    format!("saps-albert-{}.{}", slug, fmt.extension())
+    format!("saps-ut-{}.{}", slug, fmt.extension())
 }
 
 #[derive(Debug, Clone)]
@@ -647,7 +647,7 @@ pub fn export_markdown(payload: &ExportPayload) -> Vec<u8> {
     let doc_title = resolve_document_title(payload);
     let mut out = String::new();
     out.push_str(&format!("# {}\n\n", doc_title));
-    out.push_str("- **Document :** SAPS-ALBERT — Synthèse d'aide à la décision\n");
+    out.push_str("- **Document :** SAPS-UT — Synthèse d'aide à la décision\n");
     out.push_str(&format!("- **Profil :** {}\n", role_label(&payload.role)));
     out.push_str(&format!(
         "- **Collection :** {} (id={})\n",
@@ -655,7 +655,7 @@ pub fn export_markdown(payload: &ExportPayload) -> Vec<u8> {
     ));
     out.push_str(&format!("- **Question :** {}\n", payload.question.trim()));
     out.push_str(&format!(
-        "- **Généré par :** SAPS-ALBERT v{} ({}) — © {} {} ({})\n\n---\n\n",
+        "- **Généré par :** SAPS-UT v{} ({}) — © {} {} ({})\n\n---\n\n",
         APP_VERSION, APP_DATE, APP_YEAR, APP_AUTHOR, APP_EMAIL
     ));
     out.push_str(payload.answer.trim());
@@ -755,7 +755,7 @@ pub fn export_odt(payload: &ExportPayload) -> Result<Vec<u8>> {
     <dc:title>{}</dc:title>
     <dc:description>{}</dc:description>
     <dc:creator>{}</dc:creator>
-    <meta:generator>SAPS-ALBERT v{}</meta:generator>
+    <meta:generator>SAPS-UT v{}</meta:generator>
   </office:meta>
 </office:document-meta>"##,
         xml_escape(&doc_title),
@@ -826,7 +826,7 @@ pub fn export_odt(payload: &ExportPayload) -> Result<Vec<u8>> {
         xml_escape(&doc_title)
     ));
     body_xml.push_str(&format!(
-        "<text:p text:style-name=\"MetaBox\"><text:span text:style-name=\"Bold\">SAPS-ALBERT — Synthèse d&apos;aide à la décision</text:span><text:line-break/><text:span text:style-name=\"Bold\">Profil :</text:span> {}<text:line-break/><text:span text:style-name=\"Bold\">Collection :</text:span> {} (id={})<text:line-break/><text:span text:style-name=\"Bold\">Question :</text:span> {}</text:p>\n",
+        "<text:p text:style-name=\"MetaBox\"><text:span text:style-name=\"Bold\">SAPS-UT — Synthèse d&apos;aide à la décision</text:span><text:line-break/><text:span text:style-name=\"Bold\">Profil :</text:span> {}<text:line-break/><text:span text:style-name=\"Bold\">Collection :</text:span> {} (id={})<text:line-break/><text:span text:style-name=\"Bold\">Question :</text:span> {}</text:p>\n",
         xml_escape(role_label(&payload.role)),
         xml_escape(&payload.collection_name),
         payload.collection_id,
@@ -927,7 +927,7 @@ pub fn export_odt(payload: &ExportPayload) -> Result<Vec<u8>> {
     }
 
     body_xml.push_str(&format!(
-        "<text:p text:style-name=\"FooterNote\">SAPS-ALBERT v{} ({}) · © {} {} — {}</text:p>\n",
+        "<text:p text:style-name=\"FooterNote\">SAPS-UT v{} ({}) · © {} {} — {}</text:p>\n",
         xml_escape(APP_VERSION),
         xml_escape(APP_DATE),
         xml_escape(APP_YEAR),
@@ -1184,7 +1184,7 @@ impl PdfBuilder {
         }
         let total = self.pages.len().max(1);
         let footer_left = format!(
-            "SAPS-ALBERT v{} ({}) - (c) {} {} ({})",
+            "SAPS-UT v{} ({}) - (c) {} {} ({})",
             APP_VERSION, APP_DATE, APP_YEAR, APP_AUTHOR, APP_EMAIL
         );
         for (idx, page) in self.pages.iter_mut().enumerate() {
@@ -1215,7 +1215,7 @@ pub fn export_pdf(payload: &ExportPayload) -> Result<Vec<u8>> {
     let doc_title = resolve_document_title(payload);
     let mut pdf = PdfBuilder::new();
 
-    // Bandeau titre (surtitre SAPS-ALBERT + titre issu d'Albert)
+    // Bandeau titre (surtitre SAPS-UT + titre issu d'Albert)
     let title_lines = wrap_text(&doc_title, CONTENT_W - 24.0, 12.5);
     let banner_h = 26.0 + (title_lines.len() as f32 * 16.0);
     pdf.draw_rect(
@@ -1232,7 +1232,7 @@ pub fn export_pdf(payload: &ExportPayload) -> Result<Vec<u8>> {
         "F1",
         8.5,
         (0.84, 0.91, 0.98),
-        "SAPS-ALBERT - Synthese d'aide a la decision",
+        "SAPS-UT - Synthese d'aide a la decision",
     );
     pdf.y -= 21.0;
     for tl in title_lines {
@@ -1492,7 +1492,7 @@ pub fn export_pdf(payload: &ExportPayload) -> Result<Vec<u8>> {
     push_obj(
         7,
         format!(
-            "<< /Title ({}) /Author ({}) /Subject ({}) /Creator (SAPS-ALBERT v{}) >>",
+            "<< /Title ({}) /Author ({}) /Subject ({}) /Creator (SAPS-UT v{}) >>",
             pdf_escape_winansi(&doc_title),
             pdf_escape_winansi(APP_AUTHOR),
             pdf_escape_winansi(payload.question.trim()),
@@ -1630,32 +1630,32 @@ mod tests {
                 ),
                 ExportFormat::Pdf
             ),
-            "saps-albert-laboratoires-ia-universite-toulouse.pdf"
+            "saps-ut-laboratoires-ia-universite-toulouse.pdf"
         );
         assert_eq!(
             suggest_export_filename(
                 &make("Quels laboratoires travaillent sur l'IA à l'UT ?", None),
                 ExportFormat::Pdf
             ),
-            "saps-albert-laboratoires-ia-ut.pdf"
+            "saps-ut-laboratoires-ia-ut.pdf"
         );
         assert_eq!(
             suggest_export_filename(
                 &make("Quelles expertises locales sur la gestion de l'eau et les délibérations récentes ?", None),
                 ExportFormat::Odt
             ),
-            "saps-albert-expertises-locales-gestion-eau-deliberations.odt"
+            "saps-ut-expertises-locales-gestion-eau-deliberations.odt"
         );
         assert_eq!(
             suggest_export_filename(
                 &make("Quels laboratoires travaillent sur l'IA et l'environnement sans projet SAPS ?", None),
                 ExportFormat::Markdown
             ),
-            "saps-albert-laboratoires-ia-environnement-sans-projet-saps.md"
+            "saps-ut-laboratoires-ia-environnement-sans-projet-saps.md"
         );
         assert_eq!(
             suggest_export_filename(&make("   ???   ", None), ExportFormat::Pdf),
-            "saps-albert-synthese.pdf"
+            "saps-ut-synthese.pdf"
         );
     }
 }

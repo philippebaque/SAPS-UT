@@ -7,8 +7,8 @@ pub const APP_DATE: &str = "15 décembre 2026";
 pub const APP_YEAR: &str = "2026";
 pub const APP_AUTHOR: &str = "Philippe BAQUÉ";
 pub const APP_EMAIL: &str = "philippe@baque.fr";
-pub const GITHUB_REPO: &str = "philippebaque/SAPS-ALBERT";
-pub const GITHUB_RELEASES_URL: &str = "https://github.com/philippebaque/SAPS-ALBERT/releases";
+pub const GITHUB_REPO: &str = "philippebaque/saps-ut";
+pub const GITHUB_RELEASES_URL: &str = "https://github.com/philippebaque/saps-ut/releases";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct AppInfo {
