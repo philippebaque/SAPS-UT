@@ -29,7 +29,7 @@ const ROLE_HINTS = {
 };
 
 let currentRole = "mediateur";
-let currentAppVersion = "1.4.4";
+let currentAppVersion = "1.4.5";
 let lastRawMarkdown = "";
 let lastRagResult = null;
 let pendingDownloadUrl = "";

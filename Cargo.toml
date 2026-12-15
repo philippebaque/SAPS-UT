@@ -1,6 +1,6 @@
 [package]
 name = "saps_harvester"
-version = "1.4.4"
+version = "1.4.5"
 edition = "2021"
 
 [dependencies]
@@ -12,3 +12,5 @@ regex = "1"
 futures = "0.3"
 anyhow = "1"
 zip = { version = "9", default-features = false, features = ["deflate"] }
+png = "0.18"
+flate2 = "1"

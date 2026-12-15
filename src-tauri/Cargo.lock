@@ -2783,7 +2783,7 @@ dependencies = [
 
 [[package]]
 name = "saps-ut-desktop"
-version = "1.4.4"
+version = "1.4.5"
 dependencies = [
  "saps_harvester",
  "serde",
@@ -2796,10 +2796,12 @@ dependencies = [
 
 [[package]]
 name = "saps_harvester"
-version = "1.4.4"
+version = "1.4.5"
 dependencies = [
  "anyhow",
+ "flate2",
  "futures",
+ "png",
  "regex",
  "reqwest 0.12.28",
  "serde",

@@ -1,10 +1,15 @@
 use crate::albert::AlbertSource;
-use crate::updater::{APP_AUTHOR, APP_DATE, APP_EMAIL, APP_VERSION, APP_YEAR};
+use crate::updater::{APP_DATE, APP_VERSION};
 use anyhow::Result;
+use flate2::write::ZlibEncoder;
+use flate2::Compression;
 use serde::Deserialize;
 use std::io::{Cursor, Write};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
+
+const EXPORT_ORG_FOOTER: &str = "SAPS Université de Toulouse";
+const UT_LOGO_PNG: &[u8] = include_bytes!("../ui/ut-logo.png");
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ExportPayload {
@@ -55,25 +60,26 @@ impl ExportFormat {
 }
 
 fn fold_char_ascii(ch: char) -> Option<&'static str> {
-    match ch.to_ascii_lowercase() {
-        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' => Some("a"),
-        'ç' => Some("c"),
-        'è' | 'é' | 'ê' | 'ë' => Some("e"),
-        'ì' | 'í' | 'î' | 'ï' => Some("i"),
-        'ñ' => Some("n"),
-        'ò' | 'ó' | 'ô' | 'õ' | 'ö' => Some("o"),
-        'ù' | 'ú' | 'û' | 'ü' => Some("u"),
-        'ý' | 'ÿ' => Some("y"),
-        'œ' => Some("oe"),
-        'æ' => Some("ae"),
+    match ch {
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' => Some("a"),
+        'ç' | 'Ç' => Some("c"),
+        'è' | 'é' | 'ê' | 'ë' | 'È' | 'É' | 'Ê' | 'Ë' => Some("e"),
+        'ì' | 'í' | 'î' | 'ï' | 'Ì' | 'Í' | 'Î' | 'Ï' => Some("i"),
+        'ñ' | 'Ñ' => Some("n"),
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' => Some("o"),
+        'ù' | 'ú' | 'û' | 'ü' | 'Ù' | 'Ú' | 'Û' | 'Ü' => Some("u"),
+        'ý' | 'ÿ' | 'Ý' | 'Ÿ' => Some("y"),
+        'œ' | 'Œ' => Some("oe"),
+        'æ' | 'Æ' => Some("ae"),
         _ => None,
     }
 }
 
 fn ascii_tokens(text: &str) -> Vec<String> {
+    let composed = compose_nfd_latin_accents(text);
     let mut tokens = Vec::new();
     let mut current = String::new();
-    for ch in text.chars() {
+    for ch in composed.chars() {
         if let Some(folded) = fold_char_ascii(ch) {
             current.push_str(folded);
         } else if ch.is_ascii_alphanumeric() {
@@ -667,8 +673,8 @@ pub fn export_markdown(payload: &ExportPayload) -> Vec<u8> {
     ));
     out.push_str(&format!("- **Question :** {}\n", payload.question.trim()));
     out.push_str(&format!(
-        "- **Généré par :** SAPS-UT v{} ({}) — © {} {} ({})\n\n---\n\n",
-        APP_VERSION, APP_DATE, APP_YEAR, APP_AUTHOR, APP_EMAIL
+        "- **Généré par :** SAPS-UT v{} ({}) — {}\n\n---\n\n",
+        APP_VERSION, APP_DATE, EXPORT_ORG_FOOTER
     ));
     out.push_str(payload.answer.trim());
     out.push_str("\n\n");
@@ -683,6 +689,11 @@ pub fn export_markdown(payload: &ExportPayload) -> Vec<u8> {
             ));
         }
     }
+
+    out.push_str(&format!(
+        "---\n\n*SAPS-UT v{} ({}) · {}*\n",
+        APP_VERSION, APP_DATE, EXPORT_ORG_FOOTER
+    ));
 
     out.into_bytes()
 }
@@ -753,8 +764,13 @@ pub fn export_odt(payload: &ExportPayload) -> Result<Vec<u8>> {
   <manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/>
   <manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/>
   <manifest:file-entry manifest:full-path="meta.xml" manifest:media-type="text/xml"/>
+  <manifest:file-entry manifest:full-path="Pictures/ut-logo.png" manifest:media-type="image/png"/>
 </manifest:manifest>"##,
     )?;
+
+    // 2b. Logo Université de Toulouse embarqué
+    zip.start_file("Pictures/ut-logo.png", stored)?;
+    zip.write_all(UT_LOGO_PNG)?;
 
     let doc_title = resolve_document_title(payload);
 
@@ -772,7 +788,7 @@ pub fn export_odt(payload: &ExportPayload) -> Result<Vec<u8>> {
 </office:document-meta>"##,
         xml_escape(&doc_title),
         xml_escape(payload.question.trim()),
-        xml_escape(APP_AUTHOR),
+        xml_escape(EXPORT_ORG_FOOTER),
         xml_escape(APP_VERSION)
     );
     zip.write_all(meta_xml.as_bytes())?;
@@ -787,28 +803,35 @@ pub fn export_odt(payload: &ExportPayload) -> Result<Vec<u8>> {
       <style:paragraph-properties fo:line-height="135%" fo:margin-bottom="0.22cm"/>
       <style:text-properties fo:font-family="Liberation Sans" fo:font-size="10.5pt" fo:color="#1a2433"/>
     </style:default-style>
+    <style:style style:name="HeaderKicker" style:family="paragraph">
+      <style:paragraph-properties fo:margin-bottom="0.06cm"/>
+      <style:text-properties fo:font-size="8.5pt" fo:font-weight="bold" fo:color="#6d2624"/>
+    </style:style>
     <style:style style:name="DocTitle" style:family="paragraph">
-      <style:paragraph-properties fo:margin-bottom="0.3cm" fo:padding="0.28cm" fo:background-color="#0f4c81"/>
-      <style:text-properties fo:font-size="15pt" fo:font-weight="bold" fo:color="#ffffff"/>
+      <style:paragraph-properties fo:margin-bottom="0cm"/>
+      <style:text-properties fo:font-size="13.5pt" fo:font-weight="bold" fo:color="#541212"/>
+    </style:style>
+    <style:style style:name="HeaderLogoPara" style:family="paragraph">
+      <style:paragraph-properties fo:text-align="right" fo:margin-bottom="0cm"/>
     </style:style>
     <style:style style:name="MetaBox" style:family="paragraph">
-      <style:paragraph-properties fo:margin-bottom="0.25cm" fo:padding="0.22cm" fo:background-color="#f4f6f9" fo:border="0.5pt solid #dce3ec"/>
+      <style:paragraph-properties fo:margin-top="0.24cm" fo:margin-bottom="0.25cm" fo:padding="0.22cm" fo:background-color="#f8fafc" fo:border="0.5pt solid #dce3ec"/>
       <style:text-properties fo:font-size="9.5pt" fo:color="#334155"/>
     </style:style>
     <style:style style:name="Heading1" style:family="paragraph">
-      <style:paragraph-properties fo:margin-top="0.45cm" fo:margin-bottom="0.18cm" fo:border-bottom="1pt solid #dce3ec" fo:padding-bottom="0.08cm"/>
-      <style:text-properties fo:font-size="13.5pt" fo:font-weight="bold" fo:color="#0f4c81"/>
+      <style:paragraph-properties fo:margin-top="0.45cm" fo:margin-bottom="0.18cm" fo:border-bottom="1pt solid #e7c4be" fo:padding-bottom="0.08cm"/>
+      <style:text-properties fo:font-size="13.5pt" fo:font-weight="bold" fo:color="#611313"/>
     </style:style>
     <style:style style:name="Heading2" style:family="paragraph">
       <style:paragraph-properties fo:margin-top="0.35cm" fo:margin-bottom="0.15cm"/>
-      <style:text-properties fo:font-size="12pt" fo:font-weight="bold" fo:color="#0f365c"/>
+      <style:text-properties fo:font-size="12pt" fo:font-weight="bold" fo:color="#541212"/>
     </style:style>
     <style:style style:name="Heading3" style:family="paragraph">
       <style:paragraph-properties fo:margin-top="0.25cm" fo:margin-bottom="0.1cm"/>
-      <style:text-properties fo:font-size="11pt" fo:font-weight="bold" fo:color="#1b365d"/>
+      <style:text-properties fo:font-size="11pt" fo:font-weight="bold" fo:color="#6d2624"/>
     </style:style>
     <style:style style:name="Blockquote" style:family="paragraph">
-      <style:paragraph-properties fo:margin-left="0.5cm" fo:padding="0.18cm" fo:background-color="#f8fafc" fo:border-left="2.5pt solid #0f4c81"/>
+      <style:paragraph-properties fo:margin-left="0.5cm" fo:padding="0.18cm" fo:background-color="#fff8f7" fo:border-left="2.5pt solid #e93328"/>
       <style:text-properties fo:font-size="10pt" fo:font-style="italic" fo:color="#334155"/>
     </style:style>
     <style:style style:name="SourceCard" style:family="paragraph">
@@ -816,7 +839,7 @@ pub fn export_odt(payload: &ExportPayload) -> Result<Vec<u8>> {
       <style:text-properties fo:font-size="9pt" fo:color="#334155"/>
     </style:style>
     <style:style style:name="FooterNote" style:family="paragraph">
-      <style:paragraph-properties fo:margin-top="0.5cm" fo:border-top="0.5pt solid #dce3ec" fo:padding-top="0.15cm"/>
+      <style:paragraph-properties fo:margin-top="0.5cm" fo:border-top="0.5pt solid #e7c4be" fo:padding-top="0.15cm"/>
       <style:text-properties fo:font-size="8.5pt" fo:color="#5a687c"/>
     </style:style>
   </office:styles>
@@ -831,14 +854,21 @@ pub fn export_odt(payload: &ExportPayload) -> Result<Vec<u8>> {
 </office:document-styles>"##,
     )?;
 
-    // 5. content.xml
+    // 5. content.xml (en-tête aux tons UT + titre à gauche + logo UT à droite)
     let mut body_xml = String::new();
+    body_xml.push_str("<table:table table:name=\"HeaderBanner\" table:style-name=\"HeaderTable\">\n");
+    body_xml.push_str("  <table:table-column table:style-name=\"HeaderLeftCol\"/>\n");
+    body_xml.push_str("  <table:table-column table:style-name=\"HeaderRightCol\"/>\n");
+    body_xml.push_str("  <table:table-row>\n");
     body_xml.push_str(&format!(
-        "<text:p text:style-name=\"DocTitle\">{}</text:p>\n",
+        "    <table:table-cell table:style-name=\"HeaderLeftCell\" office:value-type=\"string\"><text:p text:style-name=\"HeaderKicker\">SAPS-UT — Synthèse d&apos;aide à la décision</text:p><text:p text:style-name=\"DocTitle\">{}</text:p></table:table-cell>\n",
         xml_escape(&doc_title)
     ));
+    body_xml.push_str("    <table:table-cell table:style-name=\"HeaderRightCell\" office:value-type=\"string\"><text:p text:style-name=\"HeaderLogoPara\"><draw:frame draw:style-name=\"LogoFrame\" draw:name=\"LogoUT\" text:anchor-type=\"as-char\" svg:width=\"3.5cm\" svg:height=\"1.121cm\"><draw:image xlink:href=\"Pictures/ut-logo.png\" xlink:type=\"simple\" xlink:show=\"embed\" xlink:actuate=\"onLoad\"/></draw:frame></text:p></table:table-cell>\n");
+    body_xml.push_str("  </table:table-row>\n");
+    body_xml.push_str("</table:table>\n");
     body_xml.push_str(&format!(
-        "<text:p text:style-name=\"MetaBox\"><text:span text:style-name=\"Bold\">SAPS-UT — Synthèse d&apos;aide à la décision</text:span><text:line-break/><text:span text:style-name=\"Bold\">Profil :</text:span> {}<text:line-break/><text:span text:style-name=\"Bold\">Collection :</text:span> {} (id={})<text:line-break/><text:span text:style-name=\"Bold\">Question :</text:span> {}</text:p>\n",
+        "<text:p text:style-name=\"MetaBox\"><text:span text:style-name=\"Bold\">Profil :</text:span> {}<text:line-break/><text:span text:style-name=\"Bold\">Collection :</text:span> {} (id={})<text:line-break/><text:span text:style-name=\"Bold\">Question :</text:span> {}</text:p>\n",
         xml_escape(role_label(&payload.role)),
         xml_escape(&payload.collection_name),
         payload.collection_id,
@@ -939,26 +969,30 @@ pub fn export_odt(payload: &ExportPayload) -> Result<Vec<u8>> {
     }
 
     body_xml.push_str(&format!(
-        "<text:p text:style-name=\"FooterNote\">SAPS-UT v{} ({}) · © {} {} — {}</text:p>\n",
+        "<text:p text:style-name=\"FooterNote\">SAPS-UT v{} ({}) · {}</text:p>\n",
         xml_escape(APP_VERSION),
         xml_escape(APP_DATE),
-        xml_escape(APP_YEAR),
-        xml_escape(APP_AUTHOR),
-        xml_escape(APP_EMAIL)
+        xml_escape(EXPORT_ORG_FOOTER)
     ));
 
     let content_xml = format!(
         r##"<?xml version="1.0" encoding="UTF-8"?>
-<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" office:version="1.2">
+<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:svg="urn:oasis:names:tc:opendocument:xmlns:svg-compatible:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" office:version="1.2">
   <office:automatic-styles>
     <style:style style:name="Bold" style:family="text"><style:text-properties fo:font-weight="bold"/></style:style>
     <style:style style:name="Italic" style:family="text"><style:text-properties fo:font-style="italic"/></style:style>
     <style:style style:name="Code" style:family="text"><style:text-properties fo:font-family="Liberation Mono" fo:background-color="#eef2f6" fo:font-size="9.5pt"/></style:style>
+    <style:style style:name="HeaderTable" style:family="table"><style:table-properties style:width="17.4cm" table:align="margins"/></style:style>
+    <style:style style:name="HeaderLeftCol" style:family="table-column"><style:table-column-properties style:column-width="13.2cm"/></style:style>
+    <style:style style:name="HeaderRightCol" style:family="table-column"><style:table-column-properties style:column-width="4.2cm"/></style:style>
+    <style:style style:name="HeaderLeftCell" style:family="table-cell"><style:table-cell-properties fo:background-color="#fbf0ee" fo:padding="0.24cm" fo:border-top="0.75pt solid #e7c4be" fo:border-bottom="0.75pt solid #e7c4be" fo:border-left="3pt solid #e93328" fo:border-right="none" style:vertical-align="middle"/></style:style>
+    <style:style style:name="HeaderRightCell" style:family="table-cell"><style:table-cell-properties fo:background-color="#fbf0ee" fo:padding="0.22cm" fo:border-top="0.75pt solid #e7c4be" fo:border-bottom="0.75pt solid #e7c4be" fo:border-left="none" fo:border-right="0.75pt solid #e7c4be" style:vertical-align="middle"/></style:style>
+    <style:style style:name="LogoFrame" style:family="graphic"><style:graphic-properties style:run-through="foreground" style:wrap="none" fo:border="none"/></style:style>
     <style:style style:name="SapsTable" style:family="table"><style:table-properties style:width="17.4cm" table:align="margins"/></style:style>
     <style:style style:name="SapsCol" style:family="table-column"><style:table-column-properties style:use-optimal-column-width="true"/></style:style>
-    <style:style style:name="TableHeaderCell" style:family="table-cell"><style:table-cell-properties fo:background-color="#eef3f9" fo:padding="0.14cm" fo:border="0.5pt solid #cbd5e1"/></style:style>
+    <style:style style:name="TableHeaderCell" style:family="table-cell"><style:table-cell-properties fo:background-color="#fbf0ee" fo:padding="0.14cm" fo:border="0.5pt solid #e7c4be"/></style:style>
     <style:style style:name="TableBodyCell" style:family="table-cell"><style:table-cell-properties fo:padding="0.14cm" fo:border="0.5pt solid #dce3ec"/></style:style>
-    <style:style style:name="TableHeaderText" style:family="paragraph"><style:text-properties fo:font-weight="bold" fo:color="#0f365c" fo:font-size="9.5pt"/></style:style>
+    <style:style style:name="TableHeaderText" style:family="paragraph"><style:text-properties fo:font-weight="bold" fo:color="#541212" fo:font-size="9.5pt"/></style:style>
     <text:list-style style:name="BulletList">
       <text:list-level-style-bullet text:level="1" text:bullet-char="•"><style:list-level-properties text:space-before="0.4cm" text:min-label-width="0.35cm"/></text:list-level-style-bullet>
     </text:list-style>
@@ -985,8 +1019,56 @@ pub fn export_odt(payload: &ExportPayload) -> Result<Vec<u8>> {
 // Générateur PDF 1.4 pur Rust (WinAnsi / CP1252 pour tous les accents français)
 // ============================================================================
 
+fn compose_nfd_latin_accents(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        let next = chars.peek().copied();
+        let combined = match (c, next) {
+            ('a', Some('\u{0300}')) => Some('à'),
+            ('a', Some('\u{0302}')) => Some('â'),
+            ('a', Some('\u{0308}')) => Some('ä'),
+            ('e', Some('\u{0300}')) => Some('è'),
+            ('e', Some('\u{0301}')) => Some('é'),
+            ('e', Some('\u{0302}')) => Some('ê'),
+            ('e', Some('\u{0308}')) => Some('ë'),
+            ('i', Some('\u{0302}')) => Some('î'),
+            ('i', Some('\u{0308}')) => Some('ï'),
+            ('o', Some('\u{0302}')) => Some('ô'),
+            ('o', Some('\u{0308}')) => Some('ö'),
+            ('u', Some('\u{0300}')) => Some('ù'),
+            ('u', Some('\u{0302}')) => Some('û'),
+            ('u', Some('\u{0308}')) => Some('ü'),
+            ('y', Some('\u{0308}')) => Some('ÿ'),
+            ('c', Some('\u{0327}')) => Some('ç'),
+            ('A', Some('\u{0300}')) => Some('À'),
+            ('A', Some('\u{0302}')) => Some('Â'),
+            ('E', Some('\u{0300}')) => Some('È'),
+            ('E', Some('\u{0301}')) => Some('É'),
+            ('E', Some('\u{0302}')) => Some('Ê'),
+            ('E', Some('\u{0308}')) => Some('Ë'),
+            ('I', Some('\u{0302}')) => Some('Î'),
+            ('I', Some('\u{0308}')) => Some('Ï'),
+            ('O', Some('\u{0302}')) => Some('Ô'),
+            ('U', Some('\u{0300}')) => Some('Ù'),
+            ('U', Some('\u{0302}')) => Some('Û'),
+            ('U', Some('\u{0308}')) => Some('Ü'),
+            ('C', Some('\u{0327}')) => Some('Ç'),
+            _ => None,
+        };
+        if let Some(comp) = combined {
+            chars.next();
+            out.push(comp);
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
 fn normalize_non_winansi(s: &str) -> String {
-    s.replace("1️⃣", "1.")
+    compose_nfd_latin_accents(s)
+        .replace("1️⃣", "1.")
         .replace("2️⃣", "2.")
         .replace("3️⃣", "3.")
         .replace("4️⃣", "4.")
@@ -1196,8 +1278,8 @@ impl PdfBuilder {
         }
         let total = self.pages.len().max(1);
         let footer_left = format!(
-            "SAPS-UT v{} ({}) - (c) {} {} ({})",
-            APP_VERSION, APP_DATE, APP_YEAR, APP_AUTHOR, APP_EMAIL
+            "SAPS-UT v{} ({}) - {}",
+            APP_VERSION, APP_DATE, EXPORT_ORG_FOOTER
         );
         for (idx, page) in self.pages.iter_mut().enumerate() {
             let line = format!(
@@ -1222,36 +1304,93 @@ impl PdfBuilder {
     }
 }
 
+fn encode_ut_logo_pdf_rgb(bg: (u8, u8, u8)) -> Result<(u32, u32, Vec<u8>)> {
+    let mut decoder = png::Decoder::new(Cursor::new(UT_LOGO_PNG));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info()?;
+    let mut raw = vec![0; reader.output_buffer_size().ok_or_else(|| anyhow::anyhow!("Buffer PNG invalide"))?];
+    let info = reader.next_frame(&mut raw)?;
+    let w = info.width;
+    let h = info.height;
+    let pixel_count = (w as usize) * (h as usize);
+    let mut rgb = Vec::with_capacity(pixel_count * 3);
+
+    match info.color_type {
+        png::ColorType::Rgba => {
+            for px in raw[..pixel_count * 4].chunks_exact(4) {
+                let a = px[3] as u16;
+                let inv = 255 - a;
+                let r = ((px[0] as u16 * a + bg.0 as u16 * inv + 127) / 255) as u8;
+                let g = ((px[1] as u16 * a + bg.1 as u16 * inv + 127) / 255) as u8;
+                let b = ((px[2] as u16 * a + bg.2 as u16 * inv + 127) / 255) as u8;
+                rgb.extend_from_slice(&[r, g, b]);
+            }
+        }
+        png::ColorType::Rgb => {
+            rgb.extend_from_slice(&raw[..pixel_count * 3]);
+        }
+        _ => anyhow::bail!("Format couleur PNG non supporté pour le logo UT"),
+    }
+
+    let mut enc = ZlibEncoder::new(Vec::new(), Compression::default());
+    enc.write_all(&rgb)?;
+    let compressed = enc.finish()?;
+    Ok((w, h, compressed))
+}
+
 /// Exporte la synthèse complète au format PDF (.pdf).
 pub fn export_pdf(payload: &ExportPayload) -> Result<Vec<u8>> {
     let doc_title = resolve_document_title(payload);
+    let (logo_px_w, logo_px_h, logo_zlib) = encode_ut_logo_pdf_rgb((251, 240, 238))?;
     let mut pdf = PdfBuilder::new();
 
-    // Bandeau titre (surtitre SAPS-UT + titre issu d'Albert)
-    let title_lines = wrap_text(&doc_title, CONTENT_W - 24.0, 12.5);
-    let banner_h = 26.0 + (title_lines.len() as f32 * 16.0);
+    // Bandeau titre aux tons doux UT (#fbf0ee, bordure #e7c4be, liseré #e93328) + logo UT à droite
+    let logo_h = 28.0f32;
+    let logo_w = logo_h * (logo_px_w as f32 / logo_px_h.max(1) as f32);
+    let title_max_w = CONTENT_W - logo_w - 36.0;
+    let title_lines = wrap_text(&doc_title, title_max_w, 12.5);
+    let banner_h = (26.0 + (title_lines.len() as f32 * 16.0)).max(44.0);
+    let banner_bottom = pdf.y - banner_h + 10.0;
+
     pdf.draw_rect(
         MARGIN_X,
-        pdf.y - banner_h + 10.0,
+        banner_bottom,
         CONTENT_W,
         banner_h,
-        (0.059, 0.298, 0.506),
+        (0.984, 0.941, 0.933),
+        Some((0.906, 0.769, 0.745)),
+    );
+    // Liseré vertical rouge UT à gauche du bandeau
+    pdf.draw_rect(
+        MARGIN_X,
+        banner_bottom,
+        3.5,
+        banner_h,
+        (0.914, 0.200, 0.157),
         None,
     );
+    // Logo UT centré verticalement à droite du bandeau
+    let logo_x = MARGIN_X + CONTENT_W - logo_w - 10.0;
+    let logo_y = banner_bottom + (banner_h - logo_h) / 2.0;
+    pdf.current.push_str(&format!(
+        "q {:.2} 0 0 {:.2} {:.2} {:.2} cm /Im1 Do Q\n",
+        logo_w, logo_h, logo_x, logo_y
+    ));
+
     pdf.draw_text(
         MARGIN_X + 12.0,
         pdf.y - 4.0,
-        "F1",
+        "F2",
         8.5,
-        (0.84, 0.91, 0.98),
-        "SAPS-UT - Synthese d'aide a la decision",
+        (0.427, 0.149, 0.141),
+        "SAPS-UT — Synthèse d'aide à la décision",
     );
     pdf.y -= 21.0;
     for tl in title_lines {
-        pdf.draw_text(MARGIN_X + 12.0, pdf.y, "F2", 12.5, (1.0, 1.0, 1.0), &tl);
+        pdf.draw_text(MARGIN_X + 12.0, pdf.y, "F2", 12.5, (0.329, 0.071, 0.071), &tl);
         pdf.y -= 16.0;
     }
-    pdf.y -= 8.0;
+    pdf.y = banner_bottom - 14.0;
 
     // Cartouche métadonnées + question
     let q_lines = wrap_text(&format!("Question : {}", payload.question.trim()), CONTENT_W - 20.0, 10.0);
@@ -1416,7 +1555,7 @@ pub fn export_pdf(payload: &ExportPayload) -> Result<Vec<u8>> {
                 for row in rows {
                     draw_row(&mut pdf, &row, false);
                 }
-                pdf.y -= 6.0;
+                pdf.y -= 10.0;
             }
             MdBlock::HorizontalRule => {
                 pdf.ensure_space(10.0);
@@ -1466,7 +1605,7 @@ pub fn export_pdf(payload: &ExportPayload) -> Result<Vec<u8>> {
     let pages = pdf.finish_pages();
 
     // Assemblage binaire PDF 1.4 avec table xref exacte
-    // Objets: 1=Catalog, 2=Pages, 3..6=Fonts(F1..F4), 7=Info, 8..=Page + Content pairs
+    // Objets: 1=Catalog, 2=Pages, 3..6=Fonts(F1..F4), 7=Info, 8=Logo UT, 9..=Page + Content pairs
     let mut out = Vec::<u8>::new();
     out.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
 
@@ -1482,7 +1621,7 @@ pub fn export_pdf(payload: &ExportPayload) -> Result<Vec<u8>> {
     };
 
     let page_count = pages.len();
-    let first_page_obj = 8usize;
+    let first_page_obj = 9usize;
     let page_ids: Vec<String> = (0..page_count)
         .map(|i| format!("{} 0 R", first_page_obj + i * 2))
         .collect();
@@ -1506,18 +1645,28 @@ pub fn export_pdf(payload: &ExportPayload) -> Result<Vec<u8>> {
         format!(
             "<< /Title ({}) /Author ({}) /Subject ({}) /Creator (SAPS-UT v{}) >>",
             pdf_escape_winansi(&doc_title),
-            pdf_escape_winansi(APP_AUTHOR),
+            pdf_escape_winansi(EXPORT_ORG_FOOTER),
             pdf_escape_winansi(payload.question.trim()),
             pdf_escape_winansi(APP_VERSION)
         )
         .as_bytes(),
     );
+    let mut img_obj = format!(
+        "<< /Type /XObject /Subtype /Image /Width {} /Height {} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /FlateDecode /Length {} >>\nstream\n",
+        logo_px_w,
+        logo_px_h,
+        logo_zlib.len()
+    )
+    .into_bytes();
+    img_obj.extend_from_slice(&logo_zlib);
+    img_obj.extend_from_slice(b"\nendstream");
+    push_obj(8, &img_obj);
 
     for (i, stream_str) in pages.iter().enumerate() {
         let page_id = first_page_obj + i * 2;
         let content_id = page_id + 1;
         let page_dict = format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.0} {:.0}] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R >> >> /Contents {} 0 R >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.0} {:.0}] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R >> /XObject << /Im1 8 0 R >> >> /Contents {} 0 R >>",
             PAGE_W, PAGE_H, content_id
         );
         push_obj(page_id, page_dict.as_bytes());
@@ -1580,9 +1729,12 @@ mod tests {
         let md_bytes = export_markdown(&sample_payload());
         let md = String::from_utf8(md_bytes).expect("Valid UTF-8 Markdown");
         assert!(md.starts_with("# Laboratoires de recherche en IA à l'Université de Toulouse"));
+        assert!(md.contains("Synthèse d'aide à la décision"));
         assert!(md.contains("Quels laboratoires travaillent sur l'IA à l'UT ?"));
         assert!(md.contains("IRIT (UMR 5505)"));
-        assert!(md.contains("Philippe BAQUÉ"));
+        assert!(md.contains("SAPS Université de Toulouse"));
+        assert!(!md.contains("Philippe BAQUÉ"));
+        assert!(!md.contains("baque.fr"));
     }
 
     #[test]
@@ -1603,20 +1755,33 @@ mod tests {
             .read_to_string(&mut meta)
             .unwrap();
         assert!(meta.contains("<dc:title>Laboratoires de recherche en IA à l&apos;Université de Toulouse</dc:title>"));
-        assert!(content.contains("Laboratoires de recherche en IA à l&apos;Université de Toulouse"));
+        assert!(meta.contains("<dc:creator>SAPS Université de Toulouse</dc:creator>"));
+        assert!(content.contains("Pictures/ut-logo.png"));
+        assert!(content.contains("Synthèse d&apos;aide à la décision"));
+        assert!(content.contains("SAPS Université de Toulouse"));
+        assert!(!content.contains("Philippe BAQUÉ"));
         assert!(content.contains("IRIT (UMR 5505)"));
         assert!(content.contains("table:table"));
+        assert!(archive.by_name("Pictures/ut-logo.png").is_ok());
         assert!(archive.by_name("mimetype").is_ok());
         assert!(archive.by_name("styles.xml").is_ok());
     }
 
     #[test]
     fn test_export_pdf_structure_and_winansi() {
-        let bytes = export_pdf(&sample_payload()).expect("PDF export should succeed");
+        let mut payload = sample_payload();
+        payload.title = Some("Évaluation e\u{0301}cologique à l'UT".to_string());
+        let bytes = export_pdf(&payload).expect("PDF export should succeed");
         let pdf_str = String::from_utf8_lossy(&bytes);
         assert!(pdf_str.starts_with("%PDF-1.4"));
         assert!(pdf_str.contains("/Info 7 0 R"));
+        assert!(pdf_str.contains("/Im1 8 0 R"));
+        assert!(pdf_str.contains("/Im1 Do"));
         assert!(pdf_str.contains("WinAnsiEncoding"));
+        assert!(pdf_str.contains("\\311valuation \\351cologique \\340 l'UT"));
+        assert!(pdf_str.contains("Synth\\350se d'aide \\340 la d\\351cision"));
+        assert!(pdf_str.contains("SAPS Universit\\351 de Toulouse"));
+        assert!(!pdf_str.contains("Philippe"));
         assert!(pdf_str.contains("\\340")); // 'à' in WinAnsi octal
         assert!(pdf_str.contains("\\200")); // '€' in WinAnsi octal
         assert!(pdf_str.trim_end().ends_with("%%EOF"));
@@ -1665,6 +1830,17 @@ mod tests {
                 ExportFormat::Markdown
             ),
             "saps-ut-laboratoires-ia-environnement-sans-projet-mediateur.md"
+        );
+        assert_eq!(
+            suggest_export_filename(
+                &make(
+                    "mediateur",
+                    "Quels laboratoires travaillent sur l'IA à l'UT ?",
+                    Some("Évaluation écologique et IA dans les laboratoires de l'UT")
+                ),
+                ExportFormat::Pdf
+            ),
+            "saps-ut-evaluation-ecologique-ia-laboratoires-mediateur.pdf"
         );
         assert_eq!(
             suggest_export_filename(&make("mediateur", "   ???   ", None), ExportFormat::Pdf),
