@@ -341,7 +341,10 @@ async fn open_help_window(app: AppHandle) -> Result<(), String> {
 #[tauri::command]
 fn open_download_and_quit(url: String, app: AppHandle) -> Result<(), String> {
     let trimmed = url.trim();
-    if !trimmed.starts_with("https://github.com/philippebaque/saps-ut") {
+    if !trimmed
+        .to_ascii_lowercase()
+        .starts_with("https://github.com/philippebaque/saps-ut")
+    {
         return Err("URL de téléchargement non autorisée.".to_string());
     }
 

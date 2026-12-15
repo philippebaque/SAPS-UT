@@ -29,6 +29,7 @@ const ROLE_HINTS = {
 };
 
 let currentRole = "mediateur";
+let currentAppVersion = "1.4.3";
 let lastRawMarkdown = "";
 let lastRagResult = null;
 let pendingDownloadUrl = "";
@@ -295,8 +296,32 @@ updateDownloadBtn.addEventListener("click", async () => {
   }
 });
 
+function renderVersionBadge(state, latestVersion, detailMessage) {
+  const badge = document.getElementById("headerVerBadge");
+  if (!badge) return;
+  badge.classList.remove("is-ok", "is-update", "is-err");
+
+  if (state === "checking") {
+    badge.textContent = `v${currentAppVersion} · vérif…`;
+    badge.title = "Vérification des mises à jour en cours…";
+  } else if (state === "update_available") {
+    badge.classList.add("is-update");
+    badge.textContent = `v${currentAppVersion} · MàJ ${latestVersion || "dispo"}`;
+    badge.title = `${detailMessage || "Nouvelle version disponible"} — Cliquer pour télécharger`;
+  } else if (state === "up_to_date") {
+    badge.classList.add("is-ok");
+    badge.textContent = `v${currentAppVersion} · à jour`;
+    badge.title = `${detailMessage || "Application à jour"} — Cliquer pour revérifier`;
+  } else {
+    badge.classList.add("is-err");
+    badge.textContent = `v${currentAppVersion} · non vérifiée`;
+    badge.title = `${detailMessage || "Impossible de vérifier les mises à jour"} — Cliquer pour réessayer`;
+  }
+}
+
 async function checkUpdates(manual) {
   const invoke = getTauriInvoke();
+  renderVersionBadge("checking", null, null);
   try {
     let upd;
     if (invoke) {
@@ -306,15 +331,30 @@ async function checkUpdates(manual) {
       upd = await resp.json();
     }
     if (upd && upd.update_available) {
+      renderVersionBadge("update_available", upd.latest_version, upd.message);
       showUpdatePopup(upd);
-    } else if (manual && upd) {
-      desktopMsg.textContent = upd.message || "Aucune mise à jour disponible.";
+    } else if (upd && upd.status === "up_to_date") {
+      renderVersionBadge("up_to_date", upd.latest_version, upd.message);
+      if (manual) {
+        desktopMsg.textContent = upd.message || "Votre application est à jour.";
+      }
+    } else if (upd) {
+      renderVersionBadge("error", null, upd.message);
+      if (manual) {
+        desktopMsg.textContent = upd.message || "Vérification de mise à jour impossible.";
+      }
     }
   } catch (err) {
+    renderVersionBadge("error", null, `Erreur : ${err}`);
     if (manual) {
       desktopMsg.textContent = `Erreur vérification mise à jour : ${err}`;
     }
   }
+}
+
+const headerVerBadgeEl = document.getElementById("headerVerBadge");
+if (headerVerBadgeEl) {
+  headerVerBadgeEl.addEventListener("click", () => checkUpdates(true));
 }
 
 function displayResult(data, elapsedSec) {
@@ -509,8 +549,13 @@ document.getElementById("exportMdBtn").addEventListener("click", (e) => exportDo
 
 function applyAppInfo(info) {
   if (!info) return;
-  const badge = document.getElementById("headerVerBadge");
-  if (badge) badge.textContent = `v${info.version}`;
+  if (info.version) {
+    currentAppVersion = info.version;
+    const badge = document.getElementById("headerVerBadge");
+    if (badge && !badge.classList.contains("is-ok") && !badge.classList.contains("is-update") && !badge.classList.contains("is-err")) {
+      badge.textContent = `v${info.version}`;
+    }
+  }
   const footer = document.getElementById("appFooter");
   if (footer) {
     footer.innerHTML =
@@ -651,6 +696,5 @@ renderPresets();
 renderHistory();
 (async () => {
   await initDesktopOrWeb();
-  await loadStatus();
-  setTimeout(() => checkUpdates(false), 1500);
+  await Promise.all([loadStatus(), checkUpdates(false)]);
 })();
