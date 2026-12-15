@@ -2715,7 +2715,7 @@ dependencies = [
 
 [[package]]
 name = "saps-albert-desktop"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "saps_harvester",
  "serde",
@@ -2727,7 +2727,7 @@ dependencies = [
 
 [[package]]
 name = "saps_harvester"
-version = "1.2.0"
+version = "1.2.1"
 dependencies = [
  "anyhow",
  "futures",
