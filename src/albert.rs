@@ -1,3 +1,4 @@
+use crate::export::{fallback_title_from_question, sanitize_title_text};
 use anyhow::{anyhow, Context, Result};
 use futures::stream::{self, StreamExt};
 use reqwest::multipart;
@@ -541,6 +542,7 @@ pub struct AlbertRagResult {
     pub collection_name: String,
     pub role: String,
     pub question: String,
+    pub title: String,
     pub answer: String,
     pub sources: Vec<AlbertSource>,
 }
@@ -686,6 +688,7 @@ pub async fn query_albert_rag_with_auth(
             collection_name: collection_name.to_string(),
             role: role.to_string(),
             question: question.to_string(),
+            title: fallback_title_from_question(question),
             answer: format!(
                 "Aucun passage pertinent trouvé dans la collection '{}' (id={}).",
                 collection_name, collection_id
@@ -761,6 +764,8 @@ pub async fn query_albert_rag_with_auth(
         .json()
         .await?;
 
+    let title = generate_smart_title_with_auth(client, &base_url, &api_key, question).await;
+
     let answer = chat_resp["choices"][0]["message"]["content"]
         .as_str()
         .unwrap_or("(Réponse vide)")
@@ -776,9 +781,67 @@ pub async fn query_albert_rag_with_auth(
         collection_name: collection_name.to_string(),
         role: role.to_string(),
         question: question.to_string(),
+        title,
         answer,
         sources,
     })
+}
+
+/// Génère via Albert API un titre documentaire court et pertinent issu de la question, avec repli local.
+pub async fn generate_smart_title_with_auth(
+    client: &Client,
+    base_url: &str,
+    api_key: &str,
+    question: &str,
+) -> String {
+    let trimmed_q = question.trim();
+    if trimmed_q.is_empty() {
+        return "Synthèse SAPS-ALBERT".to_string();
+    }
+
+    let req_fut = async {
+        let resp = client
+            .post(format!("{}/chat/completions", base_url))
+            .bearer_auth(api_key)
+            .timeout(Duration::from_secs(10))
+            .json(&json!({
+                "model": "openweight-medium",
+                "temperature": 0.1,
+                "max_tokens": 50,
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": "Tu génères un titre documentaire court, clair et pertinent en français (4 à 7 mots) pour nommer un rapport SAPS (Science Avec et Pour la Société). Contexte : UT désigne toujours l'Université de Toulouse. Réponds uniquement par le titre brut, sans guillemets, sans point final et sans préfixe comme 'Titre :'."
+                    },
+                    {
+                        "role": "user",
+                        "content": format!("Question : {}", trimmed_q)
+                    }
+                ]
+            }))
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?;
+
+        let raw = resp["choices"][0]["message"]["content"]
+            .as_str()
+            .unwrap_or("");
+        Ok::<Option<String>, anyhow::Error>(sanitize_title_text(raw))
+    };
+
+    match req_fut.await {
+        Ok(Some(t)) => t,
+        Ok(None) => {
+            eprintln!("[albert] titrage vide, repli local.");
+            fallback_title_from_question(trimmed_q)
+        }
+        Err(e) => {
+            eprintln!("[albert] erreur titrage ({}), repli local.", e);
+            fallback_title_from_question(trimmed_q)
+        }
+    }
 }
 
 /// Exécute le pipeline RAG complet Albert en ligne de commande.

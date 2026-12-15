@@ -405,6 +405,12 @@ textarea:focus {
   margin: -6px 0 12px;
   min-height: 1.1em;
 }
+.result-doc-title {
+  font-size: 1.08rem;
+  font-weight: 700;
+  color: #0f365c;
+  margin-bottom: 8px;
+}
 .question-banner {
   background: var(--surface-alt);
   border: 1px solid var(--border);

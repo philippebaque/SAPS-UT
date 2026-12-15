@@ -13,6 +13,8 @@ pub struct ExportPayload {
     #[serde(default)]
     pub collection_id: i64,
     pub question: String,
+    #[serde(default)]
+    pub title: Option<String>,
     pub answer: String,
     #[serde(default)]
     pub sources: Vec<AlbertSource>,
@@ -257,9 +259,121 @@ pub fn suggest_export_slug(question: &str) -> String {
     }
 }
 
-/// Propose un nom de fichier court et pertinent pour la question posée.
+/// Nettoie un titre généré (par LLM ou utilisateur) : 1ère ligne sans guillemets, préfixes ni ponctuation finale.
+pub fn sanitize_title_text(raw: &str) -> Option<String> {
+    let first_line = raw
+        .lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty())?;
+
+    let mut s = first_line
+        .trim_start_matches(|c: char| matches!(c, '#' | '-' | '*' | '>' | ' '))
+        .trim()
+        .trim_matches(|c: char| matches!(c, '"' | '\'' | '«' | '»' | '`'))
+        .trim()
+        .to_string();
+
+    for prefix in [
+        "Titre court :",
+        "Titre court:",
+        "Titre :",
+        "Titre:",
+        "Synthèse :",
+        "Synthèse:",
+    ] {
+        if let Some(rest) = s.strip_prefix(prefix) {
+            s = rest.trim().to_string();
+        } else if s.to_lowercase().starts_with(&prefix.to_lowercase()) {
+            s = s[prefix.len()..].trim().to_string();
+        }
+    }
+
+    s = s
+        .trim_matches(|c: char| matches!(c, '"' | '\'' | '«' | '»' | '`'))
+        .trim_end_matches(|c: char| matches!(c, '.' | ':' | ';' | '?' | '!' | ' '))
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    if s.chars().count() < 3 {
+        return None;
+    }
+
+    const MAX_TITLE_CHARS: usize = 92;
+    if s.chars().count() > MAX_TITLE_CHARS {
+        let mut clipped = String::new();
+        for w in s.split_whitespace() {
+            if clipped.is_empty() {
+                clipped = w.chars().take(MAX_TITLE_CHARS).collect();
+            } else if clipped.chars().count() + 1 + w.chars().count() <= MAX_TITLE_CHARS {
+                clipped.push(' ');
+                clipped.push_str(w);
+            } else {
+                break;
+            }
+        }
+        s = clipped;
+    }
+
+    Some(s)
+}
+
+/// Construit un titre lisible de repli à partir des mots-clés de la question si Albert API est indisponible.
+pub fn fallback_title_from_question(question: &str) -> String {
+    let mut kept = Vec::new();
+    for raw_word in question.split_whitespace() {
+        let cleaned = raw_word.trim_matches(|c: char| !c.is_alphanumeric() && fold_char_ascii(c).is_none());
+        if cleaned.is_empty() {
+            continue;
+        }
+        let toks = ascii_tokens(cleaned);
+        let meaningful = toks
+            .iter()
+            .any(|t| t.len() >= 2 && !is_french_question_stopword(t));
+        if meaningful {
+            // Pour "l'IA" ou "d'eau", retirer l'élision initiale
+            let display = if let Some((_, tail)) = cleaned.split_once(['\'', '’']) {
+                if tail.len() >= 2 { tail } else { cleaned }
+            } else {
+                cleaned
+            };
+            kept.push(display.to_string());
+        }
+        if kept.len() >= 7 {
+            break;
+        }
+    }
+
+    if kept.is_empty() {
+        return sanitize_title_text(question)
+            .unwrap_or_else(|| "Synthèse SAPS-ALBERT".to_string());
+    }
+
+    let joined = kept.join(" ");
+    let mut chars = joined.chars();
+    match chars.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()),
+        None => "Synthèse SAPS-ALBERT".to_string(),
+    }
+}
+
+/// Retourne le titre documentaire retenu (titre Albert s'il est présent, sinon repli sur la question).
+pub fn resolve_document_title(payload: &ExportPayload) -> String {
+    payload
+        .title
+        .as_deref()
+        .and_then(sanitize_title_text)
+        .unwrap_or_else(|| fallback_title_from_question(&payload.question))
+}
+
+/// Propose un nom de fichier court et pertinent issu du titre (ou de la question en repli).
 pub fn suggest_export_filename(payload: &ExportPayload, fmt: ExportFormat) -> String {
-    let slug = suggest_export_slug(&payload.question);
+    let source = payload
+        .title
+        .as_deref()
+        .and_then(sanitize_title_text)
+        .unwrap_or_else(|| payload.question.clone());
+    let slug = suggest_export_slug(&source);
     format!("saps-albert-{}.{}", slug, fmt.extension())
 }
 
@@ -530,8 +644,10 @@ fn source_summary_label(idx: usize, src: &AlbertSource) -> String {
 
 /// Exporte la synthèse complète en Markdown (.md).
 pub fn export_markdown(payload: &ExportPayload) -> Vec<u8> {
+    let doc_title = resolve_document_title(payload);
     let mut out = String::new();
-    out.push_str("# SAPS-ALBERT — Synthèse d'aide à la décision\n\n");
+    out.push_str(&format!("# {}\n\n", doc_title));
+    out.push_str("- **Document :** SAPS-ALBERT — Synthèse d'aide à la décision\n");
     out.push_str(&format!("- **Profil :** {}\n", role_label(&payload.role)));
     out.push_str(&format!(
         "- **Collection :** {} (id={})\n",
@@ -628,6 +744,8 @@ pub fn export_odt(payload: &ExportPayload) -> Result<Vec<u8>> {
 </manifest:manifest>"##,
     )?;
 
+    let doc_title = resolve_document_title(payload);
+
     // 3. meta.xml
     zip.start_file("meta.xml", deflated)?;
     let meta_xml = format!(
@@ -635,10 +753,12 @@ pub fn export_odt(payload: &ExportPayload) -> Result<Vec<u8>> {
 <office:document-meta xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0" office:version="1.2">
   <office:meta>
     <dc:title>{}</dc:title>
+    <dc:description>{}</dc:description>
     <dc:creator>{}</dc:creator>
     <meta:generator>SAPS-ALBERT v{}</meta:generator>
   </office:meta>
 </office:document-meta>"##,
+        xml_escape(&doc_title),
         xml_escape(payload.question.trim()),
         xml_escape(APP_AUTHOR),
         xml_escape(APP_VERSION)
@@ -701,9 +821,12 @@ pub fn export_odt(payload: &ExportPayload) -> Result<Vec<u8>> {
 
     // 5. content.xml
     let mut body_xml = String::new();
-    body_xml.push_str("<text:p text:style-name=\"DocTitle\">SAPS-ALBERT — Synthèse d'aide à la décision</text:p>\n");
     body_xml.push_str(&format!(
-        "<text:p text:style-name=\"MetaBox\"><text:span text:style-name=\"Bold\">Profil :</text:span> {}<text:line-break/><text:span text:style-name=\"Bold\">Collection :</text:span> {} (id={})<text:line-break/><text:span text:style-name=\"Bold\">Question :</text:span> {}</text:p>\n",
+        "<text:p text:style-name=\"DocTitle\">{}</text:p>\n",
+        xml_escape(&doc_title)
+    ));
+    body_xml.push_str(&format!(
+        "<text:p text:style-name=\"MetaBox\"><text:span text:style-name=\"Bold\">SAPS-ALBERT — Synthèse d&apos;aide à la décision</text:span><text:line-break/><text:span text:style-name=\"Bold\">Profil :</text:span> {}<text:line-break/><text:span text:style-name=\"Bold\">Collection :</text:span> {} (id={})<text:line-break/><text:span text:style-name=\"Bold\">Question :</text:span> {}</text:p>\n",
         xml_escape(role_label(&payload.role)),
         xml_escape(&payload.collection_name),
         payload.collection_id,
@@ -1089,19 +1212,34 @@ impl PdfBuilder {
 
 /// Exporte la synthèse complète au format PDF (.pdf).
 pub fn export_pdf(payload: &ExportPayload) -> Result<Vec<u8>> {
+    let doc_title = resolve_document_title(payload);
     let mut pdf = PdfBuilder::new();
 
-    // Bandeau titre
-    pdf.draw_rect(MARGIN_X, pdf.y - 24.0, CONTENT_W, 34.0, (0.059, 0.298, 0.506), None);
+    // Bandeau titre (surtitre SAPS-ALBERT + titre issu d'Albert)
+    let title_lines = wrap_text(&doc_title, CONTENT_W - 24.0, 12.5);
+    let banner_h = 26.0 + (title_lines.len() as f32 * 16.0);
+    pdf.draw_rect(
+        MARGIN_X,
+        pdf.y - banner_h + 10.0,
+        CONTENT_W,
+        banner_h,
+        (0.059, 0.298, 0.506),
+        None,
+    );
     pdf.draw_text(
         MARGIN_X + 12.0,
-        pdf.y - 12.0,
-        "F2",
-        13.5,
-        (1.0, 1.0, 1.0),
+        pdf.y - 4.0,
+        "F1",
+        8.5,
+        (0.84, 0.91, 0.98),
         "SAPS-ALBERT - Synthese d'aide a la decision",
     );
-    pdf.y -= 38.0;
+    pdf.y -= 21.0;
+    for tl in title_lines {
+        pdf.draw_text(MARGIN_X + 12.0, pdf.y, "F2", 12.5, (1.0, 1.0, 1.0), &tl);
+        pdf.y -= 16.0;
+    }
+    pdf.y -= 8.0;
 
     // Cartouche métadonnées + question
     let q_lines = wrap_text(&format!("Question : {}", payload.question.trim()), CONTENT_W - 20.0, 10.0);
@@ -1316,7 +1454,7 @@ pub fn export_pdf(payload: &ExportPayload) -> Result<Vec<u8>> {
     let pages = pdf.finish_pages();
 
     // Assemblage binaire PDF 1.4 avec table xref exacte
-    // Objets: 1=Catalog, 2=Pages, 3..6=Fonts(F1..F4), 7..=Page + Content pairs
+    // Objets: 1=Catalog, 2=Pages, 3..6=Fonts(F1..F4), 7=Info, 8..=Page + Content pairs
     let mut out = Vec::<u8>::new();
     out.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
 
@@ -1332,7 +1470,7 @@ pub fn export_pdf(payload: &ExportPayload) -> Result<Vec<u8>> {
     };
 
     let page_count = pages.len();
-    let first_page_obj = 7usize;
+    let first_page_obj = 8usize;
     let page_ids: Vec<String> = (0..page_count)
         .map(|i| format!("{} 0 R", first_page_obj + i * 2))
         .collect();
@@ -1351,6 +1489,17 @@ pub fn export_pdf(payload: &ExportPayload) -> Result<Vec<u8>> {
     push_obj(4, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>");
     push_obj(5, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /Encoding /WinAnsiEncoding >>");
     push_obj(6, b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>");
+    push_obj(
+        7,
+        format!(
+            "<< /Title ({}) /Author ({}) /Subject ({}) /Creator (SAPS-ALBERT v{}) >>",
+            pdf_escape_winansi(&doc_title),
+            pdf_escape_winansi(APP_AUTHOR),
+            pdf_escape_winansi(payload.question.trim()),
+            pdf_escape_winansi(APP_VERSION)
+        )
+        .as_bytes(),
+    );
 
     for (i, stream_str) in pages.iter().enumerate() {
         let page_id = first_page_obj + i * 2;
@@ -1378,7 +1527,7 @@ pub fn export_pdf(payload: &ExportPayload) -> Result<Vec<u8>> {
     }
     out.extend_from_slice(
         format!(
-            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
+            "trailer\n<< /Size {} /Root 1 0 R /Info 7 0 R >>\nstartxref\n{}\n%%EOF\n",
             offsets.len(),
             xref_offset
         )
@@ -1401,6 +1550,7 @@ mod tests {
             collection_name: "SAPS Toulouse".to_string(),
             collection_id: 402721,
             question: "Quels laboratoires travaillent sur l'IA à l'UT ?".to_string(),
+            title: Some("Laboratoires de recherche en IA à l'Université de Toulouse".to_string()),
             answer: "# 1. Experts identifiés\n\nRéponse avec **accents** (`IdHAL`), € et œuvre.\n\n| Laboratoire | Domaine | SAPS |\n| --- | --- | --- |\n| IRIT (UMR 5505) | IA & données | Non |\n\n- Élément 1\n- Élément 2\n\n> Note de médiation territoriale.".to_string(),
             sources: vec![AlbertSource {
                 content: "IRIT travaille sur l'apprentissage automatique à Toulouse.".to_string(),
@@ -1417,6 +1567,7 @@ mod tests {
     fn test_export_markdown() {
         let md_bytes = export_markdown(&sample_payload());
         let md = String::from_utf8(md_bytes).expect("Valid UTF-8 Markdown");
+        assert!(md.starts_with("# Laboratoires de recherche en IA à l'Université de Toulouse"));
         assert!(md.contains("Quels laboratoires travaillent sur l'IA à l'UT ?"));
         assert!(md.contains("IRIT (UMR 5505)"));
         assert!(md.contains("Philippe BAQUÉ"));
@@ -1433,6 +1584,14 @@ mod tests {
             .expect("content.xml present")
             .read_to_string(&mut content)
             .unwrap();
+        let mut meta = String::new();
+        archive
+            .by_name("meta.xml")
+            .expect("meta.xml present")
+            .read_to_string(&mut meta)
+            .unwrap();
+        assert!(meta.contains("<dc:title>Laboratoires de recherche en IA à l&apos;Université de Toulouse</dc:title>"));
+        assert!(content.contains("Laboratoires de recherche en IA à l&apos;Université de Toulouse"));
         assert!(content.contains("IRIT (UMR 5505)"));
         assert!(content.contains("table:table"));
         assert!(archive.by_name("mimetype").is_ok());
@@ -1444,6 +1603,7 @@ mod tests {
         let bytes = export_pdf(&sample_payload()).expect("PDF export should succeed");
         let pdf_str = String::from_utf8_lossy(&bytes);
         assert!(pdf_str.starts_with("%PDF-1.4"));
+        assert!(pdf_str.contains("/Info 7 0 R"));
         assert!(pdf_str.contains("WinAnsiEncoding"));
         assert!(pdf_str.contains("\\340")); // 'à' in WinAnsi octal
         assert!(pdf_str.contains("\\200")); // '€' in WinAnsi octal
@@ -1452,38 +1612,49 @@ mod tests {
 
     #[test]
     fn test_suggest_export_filename_representative_and_short() {
-        let make = |q: &str| ExportPayload {
+        let make = |q: &str, title: Option<&str>| ExportPayload {
             role: "mediateur".to_string(),
             collection_name: "SAPS Toulouse".to_string(),
             collection_id: 1,
             question: q.to_string(),
+            title: title.map(str::to_string),
             answer: String::new(),
             sources: vec![],
         };
 
         assert_eq!(
             suggest_export_filename(
-                &make("Quels laboratoires travaillent sur l'IA à l'UT ?"),
+                &make(
+                    "Quels laboratoires travaillent sur l'IA à l'UT ?",
+                    Some("Titre : \"Laboratoires en IA à l'Université de Toulouse.\"")
+                ),
+                ExportFormat::Pdf
+            ),
+            "saps-albert-laboratoires-ia-universite-toulouse.pdf"
+        );
+        assert_eq!(
+            suggest_export_filename(
+                &make("Quels laboratoires travaillent sur l'IA à l'UT ?", None),
                 ExportFormat::Pdf
             ),
             "saps-albert-laboratoires-ia-ut.pdf"
         );
         assert_eq!(
             suggest_export_filename(
-                &make("Quelles expertises locales sur la gestion de l'eau et les délibérations récentes ?"),
+                &make("Quelles expertises locales sur la gestion de l'eau et les délibérations récentes ?", None),
                 ExportFormat::Odt
             ),
             "saps-albert-expertises-locales-gestion-eau-deliberations.odt"
         );
         assert_eq!(
             suggest_export_filename(
-                &make("Quels laboratoires travaillent sur l'IA et l'environnement sans projet SAPS ?"),
+                &make("Quels laboratoires travaillent sur l'IA et l'environnement sans projet SAPS ?", None),
                 ExportFormat::Markdown
             ),
             "saps-albert-laboratoires-ia-environnement-sans-projet-saps.md"
         );
         assert_eq!(
-            suggest_export_filename(&make("   ???   "), ExportFormat::Pdf),
+            suggest_export_filename(&make("   ???   ", None), ExportFormat::Pdf),
             "saps-albert-synthese.pdf"
         );
     }

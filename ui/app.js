@@ -314,6 +314,11 @@ function displayResult(data, elapsedSec) {
     `${data.collection_name} (id=${data.collection_id})`;
   document.getElementById("resultTiming").textContent =
     elapsedSec > 0 ? `Réponse générée en ${elapsedSec.toFixed(1)} s` : "Depuis l'historique";
+  const docTitleEl = document.getElementById("resultDocTitle");
+  if (docTitleEl) {
+    docTitleEl.textContent = data.title || "";
+    docTitleEl.style.display = data.title ? "block" : "none";
+  }
   document.getElementById("resultQuestion").textContent = data.question;
   answerBody.innerHTML = renderMarkdown(data.answer);
 
@@ -448,6 +453,7 @@ async function exportDocument(format, btn) {
           collection_name: lastRagResult.collection_name,
           collection_id: lastRagResult.collection_id,
           question: lastRagResult.question,
+          title: lastRagResult.title || null,
           answer: lastRagResult.answer,
           sources: lastRagResult.sources || []
         })
