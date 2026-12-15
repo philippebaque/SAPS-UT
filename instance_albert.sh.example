@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# Copier ce fichier vers instance_albert.sh (ignoré par git) et renseigner votre jeton Albert API.
+export ALBERT_API_KEY="votre_jeton_bearer_proconnect"
+
+# 1. Moissonnage des sources ouvertes (AureHAL, HAL, Data ANR SAPS, scanR, Toulouse Métropole)
+./target/release/saps_harvester harvest
+
+# 2. Indexation dans Albert API
+./target/release/saps_harvester push-albert --collection "SAPS Toulouse" --replace
+
+# 3. Exemples d'interrogation RAG (Vue Élu / Vue Médiateur SAPS)
+./target/release/saps_harvester ask --role elu "Quelles expertises locales sur la gestion de l'eau et les délibérations récentes ?"
+./target/release/saps_harvester ask --role mediateur "Quels laboratoires travaillent sur l'IA à l'UT ?"

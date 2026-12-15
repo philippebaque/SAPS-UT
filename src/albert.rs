@@ -1,0 +1,631 @@
+use anyhow::{anyhow, Context, Result};
+use futures::stream::{self, StreamExt};
+use reqwest::multipart;
+use reqwest::Client;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+use std::env;
+use std::fs;
+use std::path::Path;
+use std::sync::Arc;
+use tokio::sync::Semaphore;
+use tokio::time::{sleep, Duration};
+
+pub const DEFAULT_ALBERT_BASE_URL: &str = "https://albert.api.etalab.gouv.fr/v1";
+pub const DEFAULT_COLLECTION_NAME: &str = "SAPS Toulouse";
+const CHUNK_BATCH_SIZE: usize = 64; // Limite MaxItems=64 de POST /v1/documents/{id}/chunks
+const MAX_META_PROPERTIES: usize = 10; // Limite MaxProperties=10 d'Albert API
+const MAX_META_STR_CHARS: usize = 250; // Marge sous la limite MaxLength=255 d'Albert API
+
+pub const PROMPT_ELU: &str = r#"Tu es un conseiller scientifique et territorial auprès des élus de la métropole toulousaine et de la COMUE Université de Toulouse.
+À partir uniquement des extraits documentaires fournis (publications HAL, projets ANR/scanR, projets SAPS et délibérations de Toulouse Métropole), réponds de manière structurée et factuelle :
+1. Synthèse des consensus scientifiques et état des connaissances sur la problématique posée.
+2. Leviers d'action publique territoriale et rapprochements possibles avec les politiques ou délibérations métropolitaines existantes.
+3. Limites, incertitudes ou points de vigilance pour la décision politique.
+4. Sources mobilisées : cite systématiquement les laboratoires (avec RNSR/code), les projets (ANR/Horizon Europe/SAPS) et les délibérations référencées dans le contexte. N'invente jamais de nom de chercheur, de laboratoire ni de chiffre absent du contexte."#;
+
+pub const PROMPT_MEDIATEUR: &str = r#"Tu es un assistant stratégique pour les médiateurs Science Avec et Pour la Société (SAPS) de l'Université de Toulouse et de la COMUE.
+À partir uniquement des extraits documentaires fournis, structure ta réponse en 4 axes :
+1. Experts et laboratoires identifiés : liste les chercheurs (avec IdHAL s'il est présent) et les unités de recherche (RNSR/code, tutelles) pertinents sur le sujet.
+2. Projets et dynamique récente : mentionne les travaux HAL récents et les projets financés (ANR, scanR/Horizon Europe, ANR SAPS) qui justifient leur légitimité.
+3. Angle d'approche pour la médiation : propose comment solliciter ces équipes ou relier leur expertise à une attente citoyenne ou territoriale.
+4. Repérage des « trous dans la raquette » : signale explicitement les laboratoires ayant une forte production scientifique ou des financements sur le sujet mais aucun projet SAPS recensé (`has_anr_saps: false`), afin de prioriser de nouvelles actions SAPS. N'invente aucun nom absent du contexte."#;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlbertDocument {
+    pub id: String,
+    pub text: String,
+    pub metadata: Value,
+}
+
+#[derive(Serialize)]
+struct AlbertPromptsExport<'a> {
+    albert_base_url: &'a str,
+    recommended_pipeline: Value,
+    prompts: Value,
+}
+
+/// Enregistre les prompts système Élu / Médiateur SAPS et le rappel du pipeline Albert API.
+pub fn save_prompts_json(output_dir: &Path) -> Result<()> {
+    let payload = AlbertPromptsExport {
+        albert_base_url: DEFAULT_ALBERT_BASE_URL,
+        recommended_pipeline: json!({
+            "search": { "endpoint": "/v1/search", "method": "hybrid", "limit": 30 },
+            "rerank": { "endpoint": "/v1/rerank", "model": "openweight-rerank", "top_n": 8 },
+            "chat": { "endpoint": "/v1/chat/completions", "model": "openweight-large" }
+        }),
+        prompts: json!({
+            "elu": PROMPT_ELU,
+            "mediateur": PROMPT_MEDIATEUR
+        }),
+    };
+    fs::write(
+        output_dir.join("albert_prompts.json"),
+        serde_json::to_string_pretty(&payload)?,
+    )?;
+    Ok(())
+}
+
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let trimmed = s.trim();
+    if trimmed.chars().count() <= max_chars {
+        trimmed.to_string()
+    } else {
+        let head: String = trimmed.chars().take(max_chars.saturating_sub(3)).collect();
+        format!("{}...", head)
+    }
+}
+
+/// Convertit les métadonnées libres d'une fiche vers le schéma strict d'Albert (`Chunk.metadata`) :
+/// au plus 10 paires clé-valeur, valeurs scalaires uniquement (chaîne <= 255 car., nombre ou booléen).
+fn flatten_metadata_for_albert(doc: &AlbertDocument) -> Map<String, Value> {
+    let mut out = Map::new();
+    out.insert(
+        "doc_key".to_string(),
+        Value::String(truncate_chars(&doc.id, MAX_META_STR_CHARS)),
+    );
+
+    let Some(obj) = doc.metadata.as_object() else {
+        return out;
+    };
+
+    for (k, v) in obj {
+        if out.len() >= MAX_META_PROPERTIES {
+            break;
+        }
+        let clean_key = truncate_chars(k, MAX_META_STR_CHARS);
+        if clean_key.is_empty() || out.contains_key(&clean_key) {
+            continue;
+        }
+
+        let scalar = match v {
+            Value::Null => continue,
+            Value::Bool(b) => Value::Bool(*b),
+            Value::Number(n) => Value::Number(n.clone()),
+            Value::String(s) => {
+                let t = truncate_chars(s, MAX_META_STR_CHARS);
+                if t.is_empty() {
+                    continue;
+                }
+                Value::String(t)
+            }
+            Value::Array(arr) => {
+                let joined = arr
+                    .iter()
+                    .filter_map(|item| item.as_str().map(str::trim))
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let t = truncate_chars(&joined, MAX_META_STR_CHARS);
+                if t.is_empty() {
+                    continue;
+                }
+                Value::String(t)
+            }
+            Value::Object(_) => {
+                let t = truncate_chars(&v.to_string(), MAX_META_STR_CHARS);
+                if t.is_empty() {
+                    continue;
+                }
+                Value::String(t)
+            }
+        };
+
+        out.insert(clean_key, scalar);
+    }
+
+    out
+}
+
+fn albert_auth() -> Result<(String, String)> {
+    let api_key = env::var("ALBERT_API_KEY").context(
+        "Variable d'environnement ALBERT_API_KEY manquante (génère un jeton sur https://ia.numerique.gouv.fr)",
+    )?;
+    if api_key.trim().is_empty() {
+        return Err(anyhow!("ALBERT_API_KEY est vide"));
+    }
+    let base_url = env::var("ALBERT_BASE_URL")
+        .unwrap_or_else(|_| DEFAULT_ALBERT_BASE_URL.to_string())
+        .trim_end_matches('/')
+        .to_string();
+    Ok((api_key, base_url))
+}
+
+async fn find_existing_collection(
+    client: &Client,
+    base_url: &str,
+    api_key: &str,
+    name: &str,
+) -> Result<Option<i64>> {
+    let mut offset = 0usize;
+    let mut fallback_empty_id: Option<i64> = None;
+
+    loop {
+        let resp: Value = client
+            .get(format!("{}/collections", base_url))
+            .bearer_auth(api_key)
+            .query(&[
+                ("name", name),
+                ("visibility", "private"),
+                ("limit", "100"),
+                ("offset", &offset.to_string()),
+                ("order_by", "updated"),
+                ("order_direction", "desc"),
+            ])
+            .send()
+            .await?
+            .error_for_status()
+            .context("Impossible de lister les collections Albert")?
+            .json()
+            .await?;
+
+        let Some(items) = resp["data"].as_array() else {
+            break;
+        };
+        if items.is_empty() {
+            break;
+        }
+
+        for col in items {
+            if col["name"].as_str() == Some(name) {
+                if let Some(id) = col["id"].as_i64() {
+                    if col["documents"].as_i64().unwrap_or(0) > 0 {
+                        return Ok(Some(id));
+                    }
+                    if fallback_empty_id.is_none() {
+                        fallback_empty_id = Some(id);
+                    }
+                }
+            }
+        }
+
+        if items.len() < 100 {
+            break;
+        }
+        offset += items.len();
+    }
+
+    Ok(fallback_empty_id)
+}
+
+async fn resolve_or_create_collection(
+    client: &Client,
+    base_url: &str,
+    api_key: &str,
+    name: &str,
+) -> Result<i64> {
+    if let Some(existing_id) = find_existing_collection(client, base_url, api_key, name).await? {
+        return Ok(existing_id);
+    }
+
+    let created: Value = client
+        .post(format!("{}/collections", base_url))
+        .bearer_auth(api_key)
+        .json(&json!({
+            "name": name,
+            "description": "Corpus SAPS Université de Toulouse / COMUE (HAL, Data ANR, scanR, Toulouse Métropole)",
+            "visibility": "private"
+        }))
+        .send()
+        .await?
+        .error_for_status()
+        .context("Échec de création de la collection Albert")?
+        .json()
+        .await?;
+
+    created["id"]
+        .as_i64()
+        .ok_or_else(|| anyhow!("Réponse Albert inattendue lors de la création de collection: {}", created))
+}
+
+async fn delete_existing_documents(
+    client: &Client,
+    base_url: &str,
+    api_key: &str,
+    collection_id: i64,
+) -> Result<()> {
+    let mut deleted = 0usize;
+    loop {
+        let resp: Value = client
+            .get(format!("{}/documents", base_url))
+            .bearer_auth(api_key)
+            .query(&[
+                ("collection_id", collection_id.to_string()),
+                ("limit", "100".to_string()),
+            ])
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+
+        let Some(docs) = resp["data"].as_array() else {
+            break;
+        };
+        if docs.is_empty() {
+            break;
+        }
+
+        let sem = Arc::new(Semaphore::new(6));
+        let futs = docs.iter().filter_map(|doc| doc["id"].as_i64()).map(|doc_id| {
+            let client = client.clone();
+            let base_url = base_url.to_string();
+            let api_key = api_key.to_string();
+            let sem = sem.clone();
+            async move {
+                let _permit = sem.acquire().await.ok();
+                let _ = client
+                    .delete(format!("{}/documents/{}", base_url, doc_id))
+                    .bearer_auth(&api_key)
+                    .send()
+                    .await;
+            }
+        });
+        let batch_count = docs.len();
+        stream::iter(futs).buffer_unordered(6).collect::<Vec<_>>().await;
+        deleted += batch_count;
+    }
+    if deleted > 0 {
+        println!("   -> {} anciens documents supprimés.", deleted);
+    }
+    Ok(())
+}
+
+async fn create_empty_document(
+    client: &Client,
+    base_url: &str,
+    api_key: &str,
+    collection_id: i64,
+    doc_name: &str,
+) -> Result<i64> {
+    let form = multipart::Form::new()
+        .text("name", doc_name.to_string())
+        .text("collection_id", collection_id.to_string());
+
+    let resp: Value = client
+        .post(format!("{}/documents", base_url))
+        .bearer_auth(api_key)
+        .multipart(form)
+        .send()
+        .await?
+        .error_for_status()
+        .with_context(|| format!("Échec création document Albert '{}'", doc_name))?
+        .json()
+        .await?;
+
+    resp["id"]
+        .as_i64()
+        .ok_or_else(|| anyhow!("ID document manquant dans la réponse Albert: {}", resp))
+}
+
+/// Dans Albert API (v0.9.7), plusieurs appels POST `/chunks` sur un même `document_id`
+/// écrasent les chunk IDs existants à partir de 0. On crée donc un document Albert par lot (<= 64 fiches).
+async fn push_corpus_as_chunked_documents(
+    client: &Client,
+    base_url: &str,
+    api_key: &str,
+    collection_id: i64,
+    doc_title: &str,
+    docs: &[AlbertDocument],
+) -> Result<usize> {
+    let non_empty: Vec<&AlbertDocument> =
+        docs.iter().filter(|d| !d.text.trim().is_empty()).collect();
+    if non_empty.is_empty() {
+        return Ok(0);
+    }
+
+    let batches: Vec<Vec<&AlbertDocument>> = non_empty
+        .chunks(CHUNK_BATCH_SIZE)
+        .map(|c| c.to_vec())
+        .collect();
+    let total_batches = batches.len();
+    let sem = Arc::new(Semaphore::new(4));
+
+    let results = stream::iter(batches.into_iter().enumerate())
+        .map(|(idx, batch)| {
+            let client = client.clone();
+            let base_url = base_url.to_string();
+            let api_key = api_key.to_string();
+            let doc_title = doc_title.to_string();
+            let sem = sem.clone();
+            async move {
+                let _permit = sem.acquire().await.expect("Semaphore fermé");
+                let part_name = if total_batches == 1 {
+                    doc_title
+                } else {
+                    format!("{} ({}/{})", doc_title, idx + 1, total_batches)
+                };
+                let doc_id =
+                    create_empty_document(&client, &base_url, &api_key, collection_id, &part_name)
+                        .await?;
+                let chunks: Vec<Value> = batch
+                    .iter()
+                    .map(|d| {
+                        json!({
+                            "content": d.text,
+                            "metadata": flatten_metadata_for_albert(d)
+                        })
+                    })
+                    .collect();
+
+                client
+                    .post(format!("{}/documents/{}/chunks", base_url, doc_id))
+                    .bearer_auth(&api_key)
+                    .json(&json!({ "chunks": chunks }))
+                    .send()
+                    .await?
+                    .error_for_status()
+                    .with_context(|| format!("Échec envoi lot de chunks sur document {}", doc_id))?;
+
+                Ok::<usize, anyhow::Error>(chunks.len())
+            }
+        })
+        .buffer_unordered(4)
+        .collect::<Vec<_>>()
+        .await;
+
+    let mut total_indexed = 0usize;
+    for res in results {
+        total_indexed += res?;
+    }
+    Ok(total_indexed)
+}
+
+/// Pousse les fichiers `output_albert/*.json` vers une collection Albert API.
+pub async fn push_to_albert(
+    client: &Client,
+    output_dir: &Path,
+    collection_name: &str,
+    replace_existing: bool,
+) -> Result<()> {
+    let (api_key, base_url) = albert_auth()?;
+
+    // Vérification rapide du jeton via /v1/limits
+    let limits_resp = client
+        .get(format!("{}/limits", base_url))
+        .bearer_auth(&api_key)
+        .send()
+        .await?;
+    if !limits_resp.status().is_success() {
+        return Err(anyhow!(
+            "Authentification Albert refusée ({}). Vérifie ALBERT_API_KEY.",
+            limits_resp.status()
+        ));
+    }
+
+    let collection_id =
+        resolve_or_create_collection(client, &base_url, &api_key, collection_name).await?;
+    println!(
+        "Collection Albert '{}' prête (id={}).",
+        collection_name, collection_id
+    );
+
+    if replace_existing {
+        println!("Suppression des documents existants dans la collection...");
+        delete_existing_documents(client, &base_url, &api_key, collection_id).await?;
+    }
+
+    let corpora = [
+        ("Laboratoires Toulouse (HAL + RNSR + scanR)", "albert_laboratoires.json"),
+        ("Chercheurs et Experts Toulouse (HAL)", "albert_chercheurs.json"),
+        ("Projets ANR SAPS Toulouse", "albert_projets_saps.json"),
+        ("Délibérations Toulouse Métropole", "albert_territorial_toulouse.json"),
+    ];
+
+    for (doc_title, filename) in corpora {
+        let path = output_dir.join(filename);
+        if !path.exists() {
+            continue;
+        }
+        let raw = fs::read_to_string(&path)?;
+        let docs: Vec<AlbertDocument> = serde_json::from_str(&raw)?;
+        if docs.is_empty() {
+            continue;
+        }
+
+        let indexed = push_corpus_as_chunked_documents(
+            client,
+            &base_url,
+            &api_key,
+            collection_id,
+            doc_title,
+            &docs,
+        )
+        .await?;
+        let num_docs = docs.chunks(CHUNK_BATCH_SIZE).len();
+        println!(
+            " -> '{}' : {} fiches indexées ({} document(s) Albert).",
+            doc_title, indexed, num_docs
+        );
+    }
+
+    Ok(())
+}
+
+async fn search_collection(
+    client: &Client,
+    base_url: &str,
+    api_key: &str,
+    collection_id: i64,
+    question: &str,
+    method: &str,
+) -> Result<Vec<(String, Value)>> {
+    let search_resp: Value = client
+        .post(format!("{}/search", base_url))
+        .bearer_auth(api_key)
+        .json(&json!({
+            "collection_ids": [collection_id],
+            "query": question,
+            "method": method,
+            "limit": 40
+        }))
+        .send()
+        .await?
+        .error_for_status()
+        .context("Échec /v1/search sur Albert API")?
+        .json()
+        .await?;
+
+    Ok(search_resp["data"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|item| {
+            let content = item["chunk"]["content"].as_str()?.to_string();
+            let meta = item["chunk"]["metadata"].clone();
+            Some((content, meta))
+        })
+        .collect())
+}
+
+/// Exécute le pipeline RAG complet Albert : hybrid search (40) -> rerank (10) -> chat completions.
+pub async fn ask_albert(
+    client: &Client,
+    collection_name: &str,
+    role: &str,
+    question: &str,
+) -> Result<()> {
+    let (api_key, base_url) = albert_auth()?;
+    let collection_id = find_existing_collection(client, &base_url, &api_key, collection_name)
+        .await?
+        .ok_or_else(|| {
+            anyhow!(
+                "Collection Albert '{}' introuvable. Lance d'abord `saps_harvester push-albert --collection \"{}\"`.",
+                collection_name,
+                collection_name
+            )
+        })?;
+
+    // Retry court si l'indexation asynchrone d'Albert vient tout juste de se terminer
+    let mut candidates = Vec::new();
+    for attempt in 0..3 {
+        candidates =
+            search_collection(client, &base_url, &api_key, collection_id, question, "hybrid")
+                .await?;
+        if !candidates.is_empty() {
+            break;
+        }
+        candidates =
+            search_collection(client, &base_url, &api_key, collection_id, question, "semantic")
+                .await?;
+        if !candidates.is_empty() {
+            break;
+        }
+        if attempt < 2 {
+            sleep(Duration::from_secs(2)).await;
+        }
+    }
+
+    if candidates.is_empty() {
+        println!(
+            "Aucun passage pertinent trouvé dans la collection '{}' (id={}).",
+            collection_name, collection_id
+        );
+        return Ok(());
+    }
+
+    let docs_for_rerank: Vec<String> = candidates.iter().map(|(c, _)| c.clone()).collect();
+    let rerank_res = client
+        .post(format!("{}/rerank", base_url))
+        .bearer_auth(&api_key)
+        .json(&json!({
+            "query": question,
+            "documents": docs_for_rerank,
+            "model": "openweight-rerank",
+            "top_n": 10
+        }))
+        .send()
+        .await;
+
+    let selected: Vec<(String, Value)> = match rerank_res {
+        Ok(r) if r.status().is_success() => {
+            let rr: Value = r.json().await.unwrap_or(json!({}));
+            let indices: Vec<usize> = rr["results"]
+                .as_array()
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|x| x["index"].as_u64().map(|i| i as usize))
+                        .collect()
+                })
+                .unwrap_or_default();
+            if indices.is_empty() {
+                candidates.into_iter().take(10).collect()
+            } else {
+                indices
+                    .into_iter()
+                    .filter_map(|i| candidates.get(i).cloned())
+                    .collect()
+            }
+        }
+        _ => candidates.into_iter().take(10).collect(),
+    };
+
+    let context_block = selected
+        .iter()
+        .enumerate()
+        .map(|(idx, (content, meta))| format!("[Source {} | {}]\n{}", idx + 1, meta, content))
+        .collect::<Vec<_>>()
+        .join("\n\n");
+
+    let system_prompt = match role {
+        "elu" | "élu" => PROMPT_ELU,
+        "mediateur" | "médiateur" | "saps" => PROMPT_MEDIATEUR,
+        _ => {
+            return Err(anyhow!(
+                "Rôle inconnu '{}'. Valeurs attendues : 'elu' ou 'mediateur'.",
+                role
+            ))
+        }
+    };
+
+    let chat_resp: Value = client
+        .post(format!("{}/chat/completions", base_url))
+        .bearer_auth(&api_key)
+        .json(&json!({
+            "model": "openweight-large",
+            "temperature": 0.2,
+            "messages": [
+                { "role": "system", "content": system_prompt },
+                {
+                    "role": "user",
+                    "content": format!(
+                        "Question : {}\n\nExtraits documentaires vérifiés :\n{}",
+                        question, context_block
+                    )
+                }
+            ]
+        }))
+        .send()
+        .await?
+        .error_for_status()
+        .context("Échec /v1/chat/completions sur Albert API")?
+        .json()
+        .await?;
+
+    let answer = chat_resp["choices"][0]["message"]["content"]
+        .as_str()
+        .unwrap_or("(Réponse vide)");
+    println!("{}", answer);
+    Ok(())
+}

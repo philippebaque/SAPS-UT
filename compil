@@ -1,0 +1,5 @@
+cargo new saps_harvester
+cd saps_harvester
+# Remplacer Cargo.toml et src/main.rs avec les blocs ci-dessus
+cargo build --release
+./target/release/saps_harvester
