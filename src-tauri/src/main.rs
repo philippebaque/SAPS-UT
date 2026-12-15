@@ -321,6 +321,24 @@ async fn export_result_cmd(
 }
 
 #[tauri::command]
+async fn open_help_window(app: AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("help") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        win.set_focus().map_err(|e| e.to_string())?;
+        return Ok(());
+    }
+    tauri::WebviewWindowBuilder::new(&app, "help", tauri::WebviewUrl::App("help.html".into()))
+        .title("Aide — SAPS-UT (Université de Toulouse)")
+        .inner_size(820.0, 760.0)
+        .min_inner_size(520.0, 480.0)
+        .resizable(true)
+        .build()
+        .map_err(|e| format!("Impossible d'ouvrir la fenêtre d'aide : {}", e))?;
+    Ok(())
+}
+
+#[tauri::command]
 fn open_download_and_quit(url: String, app: AppHandle) -> Result<(), String> {
     let trimmed = url.trim();
     if !trimmed.starts_with("https://github.com/philippebaque/saps-ut") {
@@ -383,6 +401,7 @@ fn main() {
             push_albert_cmd,
             check_for_updates,
             open_download_and_quit,
+            open_help_window,
             export_result_cmd,
         ])
         .run(tauri::generate_context!())

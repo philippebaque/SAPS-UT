@@ -53,9 +53,7 @@ const sourcesSummary = document.getElementById("sourcesSummary");
 const settingsToggleBtn = document.getElementById("settingsToggleBtn");
 const helpToggleBtn = document.getElementById("helpToggleBtn");
 const closeSettingsBtn = document.getElementById("closeSettingsBtn");
-const closeHelpBtn = document.getElementById("closeHelpBtn");
 const desktopPanel = document.getElementById("desktopPanel");
-const helpPanel = document.getElementById("helpPanel");
 const apiKeyInput = document.getElementById("apiKeyInput");
 const defaultColInput = document.getElementById("defaultColInput");
 const desktopMsg = document.getElementById("desktopMsg");
@@ -240,16 +238,31 @@ function togglePanel(panel, show) {
 }
 
 settingsToggleBtn.addEventListener("click", () => {
-  togglePanel(helpPanel, false);
   togglePanel(desktopPanel);
 });
 closeSettingsBtn.addEventListener("click", () => togglePanel(desktopPanel, false));
 
-helpToggleBtn.addEventListener("click", () => {
-  togglePanel(desktopPanel, false);
-  togglePanel(helpPanel);
+helpToggleBtn.addEventListener("click", async () => {
+  const invoke = getTauriInvoke();
+  if (invoke) {
+    try {
+      await invoke("open_help_window");
+      return;
+    } catch (err) {
+      console.error("open_help_window:", err);
+    }
+  }
+  const popup = window.open(
+    "help.html",
+    "saps_ut_help",
+    "width=820,height=760,menubar=no,toolbar=no,location=no,status=no,resizable=yes,scrollbars=yes"
+  );
+  if (popup) {
+    popup.focus();
+  } else {
+    window.open("help.html", "_blank", "noopener");
+  }
 });
-closeHelpBtn.addEventListener("click", () => togglePanel(helpPanel, false));
 
 function showUpdatePopup(upd) {
   pendingDownloadUrl = upd.download_url || "https://github.com/philippebaque/saps-ut/releases";

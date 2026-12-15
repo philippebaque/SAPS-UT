@@ -24,25 +24,26 @@ body {
   line-height: 1.6;
 }
 header {
-  background: linear-gradient(135deg, #0f4c81 0%, #1b365d 100%);
-  color: #fff;
-  padding: 16px 24px;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+  background: linear-gradient(135deg, #fff6f4 0%, #fae7e3 55%, #f5dcd8 100%);
+  color: #541212;
+  padding: 15px 24px;
+  border-bottom: 2px solid #e7c4be;
+  box-shadow: 0 2px 8px rgba(97, 19, 19, 0.08);
 }
 .header-inner {
-  max-width: 1120px;
+  max-width: 1180px;
   margin: 0 auto;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 14px;
+  gap: 12px;
 }
 .header-left {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 16px;
+  gap: 12px;
 }
 .header-actions {
   display: flex;
@@ -69,28 +70,37 @@ header {
 .ver-badge {
   font-size: 0.74rem;
   font-weight: 600;
-  background: rgba(255, 255, 255, 0.2);
-  border: 1px solid rgba(255, 255, 255, 0.3);
+  background: rgba(233, 51, 40, 0.11);
+  color: #8c1b16;
+  border: 1px solid rgba(233, 51, 40, 0.28);
   border-radius: 999px;
   padding: 2px 8px;
 }
 .brand p {
   margin: 2px 0 0;
-  font-size: 0.86rem;
-  opacity: 0.88;
+  font-size: 0.85rem;
+  color: #6d2624;
+  opacity: 0.92;
 }
 .header-right {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 14px;
   flex-wrap: wrap;
+}
+.ut-header-logo {
+  height: 34px;
+  width: auto;
+  flex-shrink: 0;
+  display: block;
 }
 .status-pill {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  background: rgba(255, 255, 255, 0.14);
-  border: 1px solid rgba(255, 255, 255, 0.25);
+  background: rgba(255, 255, 255, 0.88);
+  color: #4f1616;
+  border: 1px solid rgba(97, 19, 19, 0.18);
   border-radius: 999px;
   padding: 6px 14px;
   font-size: 0.84rem;
@@ -100,24 +110,31 @@ header {
   width: 9px;
   height: 9px;
   border-radius: 50%;
-  background: #ffc107;
+  background: #e09f00;
 }
-.dot.ok { background: #4ade80; }
-.dot.err { background: #f87171; }
+.dot.ok { background: #16a34a; }
+.dot.err { background: #dc2626; }
 .btn-header {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  background: rgba(255, 255, 255, 0.18);
-  color: #fff;
-  border: 1px solid rgba(255, 255, 255, 0.38);
+  background: rgba(97, 19, 19, 0.08);
+  color: #5a1212;
+  border: 1px solid rgba(97, 19, 19, 0.24);
   border-radius: 8px;
   padding: 7px 13px;
   font-size: 0.86rem;
   font-weight: 600;
   cursor: pointer;
 }
-.btn-header:hover { background: rgba(255, 255, 255, 0.28); }
+.btn-header:hover {
+  background: rgba(233, 51, 40, 0.14);
+  border-color: #c7332b;
+}
+.help-window-main {
+  max-width: 960px;
+  margin: 20px auto 32px;
+}
 main {
   max-width: 1120px;
   margin: 22px auto 40px;

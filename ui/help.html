@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Aide — SAPS-UT v1.4.2 (Université de Toulouse)</title>
+  <link rel="icon" type="image/svg+xml" href="favicon.svg">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body class="help-window-body">
+  <header>
+    <div class="header-inner">
+      <div class="header-left">
+        <img src="favicon.svg" alt="SAPS-UT" class="brand-logo">
+        <div class="brand">
+          <h1>Aide · SAPS-UT <span class="ver-badge">v1.4.2</span></h1>
+          <p>Objectifs, mode d'emploi et gestion de votre clé Albert API</p>
+        </div>
+      </div>
+      <div class="header-right">
+        <button type="button" class="btn-header" id="closeHelpWinBtn">Fermer</button>
+        <img src="ut-logo.png" alt="Université de Toulouse" class="ut-header-logo">
+      </div>
+    </div>
+  </header>
+
+  <main class="help-window-main">
+    <section class="card">
+      <div class="help-grid">
+        <div class="help-block">
+          <h3>Objectifs de l'application</h3>
+          <p><strong>SAPS-UT</strong> est une plateforme d'aide à la décision dédiée aux projets <strong>Science Avec et Pour la Société (SAPS)</strong> sur le périmètre de l'Université de Toulouse et de la COMUE.</p>
+          <ul>
+            <li><strong>Pour les élus et décideurs :</strong> disposer d'une synthèse des consensus scientifiques locaux, des limites/incertitudes et des rapprochements avec les délibérations de Toulouse Métropole.</li>
+            <li><strong>Pour les médiateurs SAPS :</strong> identifier rapidement les chercheurs (avec IdHAL), les laboratoires (RNSR/UMR), leurs projets financés et repérer les <em>« trous dans la raquette »</em> (thématiques actives sans projet SAPS).</li>
+          </ul>
+        </div>
+        <div class="help-block">
+          <h3>Mode d'emploi rapide</h3>
+          <ol>
+            <li>Cliquez sur <strong>⚙ Paramètres</strong> en haut à gauche pour saisir votre jeton <code>ALBERT_API_KEY</code> (obtenu via ProConnect sur <code>ia.numerique.gouv.fr</code>) et l'enregistrer.</li>
+            <li>Si besoin, mettez à jour le corpus local via <em>Moissonner les données</em> puis <em>Indexer dans Albert</em>.</li>
+            <li>Choisissez votre profil (<strong>Vue Médiateur SAPS</strong> ou <strong>Vue Élu / Décideur</strong>), saisissez votre question ou cliquez sur un exemple.</li>
+            <li>Consultez la synthèse sourcée, vérifiez les 10 fiches retenues et sauvegardez le résultat en <strong>PDF</strong>, <strong>ODT</strong> (LibreOffice) ou <strong>Markdown</strong>.</li>
+          </ol>
+        </div>
+        <div class="help-block">
+          <h3>Données croisées &amp; Architecture</h3>
+          <p>Les réponses s'appuient exclusivement sur des sources ouvertes vérifiées : <strong>AureHAL</strong>, <strong>HAL (2022–2026)</strong>, <strong>Data ANR SAPS</strong>, <strong>scanR (#dataESR)</strong> et <strong>Open Data Toulouse Métropole</strong>, traitées par recherche hybride, réordonnancement (<code>openweight-rerank</code>) et génération sourcée (<code>openweight-large</code> / <code>openweight-medium</code>) sur Albert API (DINUM).</p>
+        </div>
+        <div class="help-block">
+          <h3>Récupérer et protéger votre clé API Albert</h3>
+          <ol>
+            <li>Rendez-vous sur le portail officiel DINUM : <code>https://ia.numerique.gouv.fr/outils-ia/albert-api/</code> ou directement sur la console Playground : <code>https://albert.playground.etalab.gouv.fr</code>.</li>
+            <li>Connectez-vous via <strong>ProConnect</strong> avec votre compte professionnel (université / ESR / fonction publique).</li>
+            <li>Ouvrez la section <strong>Clés API / Jetons</strong>, créez une nouvelle clé (ex. <em>SAPS-UT</em>) et <strong>copiez immédiatement</strong> le jeton (<code>sk-...</code>, affiché une seule fois). L'API utilisée est <code>https://albert.api.etalab.gouv.fr/v1</code>.</li>
+          </ol>
+          <p style="margin-top:8px;"><strong>Où ranger et comment protéger votre clé :</strong></p>
+          <ul>
+            <li><strong>Application Desktop :</strong> collez-la dans <strong>⚙ Paramètres</strong> → <em>Enregistrer</em>. Elle est stockée localement hors du projet (<code>~/Library/Application Support/fr.univ-toulouse.saps-ut/config.json</code> sur macOS, <code>%APPDATA%\fr.univ-toulouse.saps-ut\config.json</code> sur Windows, <code>~/.config/fr.univ-toulouse.saps-ut/config.json</code> sur Linux).</li>
+            <li><strong>CLI / Serveur Web :</strong> placez <code>export ALBERT_API_KEY="sk-..."</code> dans <code>instance_albert.sh</code> (protégé par <code>chmod 600 instance_albert.sh</code> et ignoré par Git) ou dans votre profil shell (<code>~/.zshrc</code> / <code>~/.bashrc</code>, ou variable utilisateur Windows <code>$env:ALBERT_API_KEY</code>).</li>
+            <li><strong>Sécurité :</strong> ne publiez jamais la clé dans un dépôt Git, un e-mail ou une capture d'écran ; en cas d'exposition, <strong>révoquez-la immédiatement</strong> sur <code>albert.playground.etalab.gouv.fr</code> et générez-en une nouvelle.</li>
+          </ul>
+        </div>
+      </div>
+      <div class="about-bar">
+        <span><strong>Auteur :</strong> Philippe BAQUÉ (<a href="mailto:philippe@baque.fr">philippe@baque.fr</a>)</span>
+        <span><strong>Version :</strong> 1.4.2 (15 décembre 2026)</span>
+        <span><strong>Copyright :</strong> © 2026 Philippe BAQUÉ</span>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    document.getElementById("closeHelpWinBtn").addEventListener("click", async () => {
+      try {
+        const w = window.__TAURI__ && window.__TAURI__.window && window.__TAURI__.window.getCurrentWindow
+          ? window.__TAURI__.window.getCurrentWindow()
+          : null;
+        if (w) {
+          await w.close();
+          return;
+        }
+      } catch (_) {}
+      window.close();
+    });
+  </script>
+</body>
+</html>

@@ -11,9 +11,11 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 const INDEX_HTML: &str = include_str!("../ui/index.html");
+const HELP_HTML: &str = include_str!("../ui/help.html");
 const STYLES_CSS: &str = include_str!("../ui/styles.css");
 const APP_JS: &str = include_str!("../ui/app.js");
 const FAVICON_SVG: &str = include_str!("../ui/favicon.svg");
+const UT_LOGO_PNG: &[u8] = include_bytes!("../ui/ut-logo.png");
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 
 #[derive(Deserialize)]
@@ -142,12 +144,30 @@ async fn handle_connection(
             )
             .await?;
         }
+        ("GET", "/help.html") => {
+            write_http_response(
+                &mut stream,
+                "200 OK",
+                "text/html; charset=utf-8",
+                HELP_HTML.as_bytes(),
+            )
+            .await?;
+        }
         ("GET", "/favicon.svg") => {
             write_http_response(
                 &mut stream,
                 "200 OK",
                 "image/svg+xml; charset=utf-8",
                 FAVICON_SVG.as_bytes(),
+            )
+            .await?;
+        }
+        ("GET", "/ut-logo.png") => {
+            write_http_response(
+                &mut stream,
+                "200 OK",
+                "image/png",
+                UT_LOGO_PNG,
             )
             .await?;
         }
