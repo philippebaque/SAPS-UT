@@ -395,7 +395,15 @@ textarea:focus {
 }
 .result-tools {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
   gap: 8px;
+}
+.export-status {
+  font-size: 0.84rem;
+  color: var(--primary);
+  margin: -6px 0 12px;
+  min-height: 1.1em;
 }
 .question-banner {
   background: var(--surface-alt);

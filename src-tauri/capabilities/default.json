@@ -3,5 +3,5 @@
   "identifier": "default",
   "description": "Autorisations par défaut de la fenêtre SAPS-ALBERT",
   "windows": ["main"],
-  "permissions": ["core:default"]
+  "permissions": ["core:default", "dialog:default"]
 }

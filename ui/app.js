@@ -30,6 +30,7 @@ const ROLE_HINTS = {
 
 let currentRole = "mediateur";
 let lastRawMarkdown = "";
+let lastRagResult = null;
 let pendingDownloadUrl = "";
 const history = JSON.parse(localStorage.getItem("saps_albert_history") || "[]");
 
@@ -302,7 +303,10 @@ async function checkUpdates(manual) {
 }
 
 function displayResult(data, elapsedSec) {
+  lastRagResult = data;
   lastRawMarkdown = data.answer || "";
+  const exportStatus = document.getElementById("exportStatus");
+  if (exportStatus) exportStatus.textContent = "";
   resultCard.style.display = "block";
   document.getElementById("resultRoleBadge").textContent =
     data.role === "elu" ? "Vue Élu / Décideur" : "Vue Médiateur SAPS";
@@ -411,10 +415,73 @@ document.getElementById("copyBtn").addEventListener("click", async () => {
   await navigator.clipboard.writeText(lastRawMarkdown);
   const btn = document.getElementById("copyBtn");
   btn.textContent = "Copié !";
-  setTimeout(() => { btn.textContent = "Copier Markdown"; }, 1600);
+  setTimeout(() => { btn.textContent = "Copier"; }, 1600);
 });
 
-document.getElementById("printBtn").addEventListener("click", () => window.print());
+async function exportDocument(format, btn) {
+  if (!lastRagResult) return;
+  const exportStatus = document.getElementById("exportStatus");
+  const invoke = getTauriInvoke();
+  const originalLabel = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = "Export…";
+  if (exportStatus) exportStatus.textContent = "";
+
+  try {
+    if (invoke) {
+      const savedPath = await invoke("export_result_cmd", {
+        format,
+        payload: lastRagResult
+      });
+      if (exportStatus) {
+        exportStatus.textContent = savedPath
+          ? `Fichier enregistré : ${savedPath}`
+          : "Enregistrement annulé.";
+      }
+    } else {
+      const resp = await fetch("/api/export", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          format,
+          role: lastRagResult.role,
+          collection_name: lastRagResult.collection_name,
+          collection_id: lastRagResult.collection_id,
+          question: lastRagResult.question,
+          answer: lastRagResult.answer,
+          sources: lastRagResult.sources || []
+        })
+      });
+      if (!resp.ok) {
+        const txt = await resp.text();
+        throw new Error(txt || `HTTP ${resp.status}`);
+      }
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `saps-albert-synthese.${format}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      if (exportStatus) {
+        exportStatus.textContent = `Téléchargement lancé : saps-albert-synthese.${format}`;
+      }
+    }
+  } catch (err) {
+    if (exportStatus) {
+      exportStatus.textContent = `Erreur lors de l'export ${format.toUpperCase()} : ${err}`;
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = originalLabel;
+  }
+}
+
+document.getElementById("exportPdfBtn").addEventListener("click", (e) => exportDocument("pdf", e.currentTarget));
+document.getElementById("exportOdtBtn").addEventListener("click", (e) => exportDocument("odt", e.currentTarget));
+document.getElementById("exportMdBtn").addEventListener("click", (e) => exportDocument("md", e.currentTarget));
 
 function applyAppInfo(info) {
   if (!info) return;

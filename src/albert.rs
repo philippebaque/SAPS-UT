@@ -529,7 +529,7 @@ async fn search_collection(
         .collect())
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AlbertSource {
     pub content: String,
     pub metadata: Value,

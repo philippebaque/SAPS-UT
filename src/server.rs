@@ -1,4 +1,5 @@
 use crate::albert::{get_collection_status, query_albert_rag};
+use crate::export::{export_markdown, export_odt, export_pdf, ExportFormat, ExportPayload};
 use crate::updater::{check_latest_release, get_app_info};
 use anyhow::{Context, Result};
 use reqwest::Client;
@@ -19,22 +20,40 @@ struct AskRequest {
     collection: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct ExportRequest {
+    format: String,
+    #[serde(flatten)]
+    payload: ExportPayload,
+}
+
+async fn write_http_response_with_headers(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: &str,
+    extra_headers: &str,
+    body: &[u8],
+) -> Result<()> {
+    let header = format!(
+        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\n{}Connection: close\r\nCache-Control: no-store\r\n\r\n",
+        status,
+        content_type,
+        body.len(),
+        extra_headers
+    );
+    stream.write_all(header.as_bytes()).await?;
+    stream.write_all(body).await?;
+    stream.flush().await?;
+    Ok(())
+}
+
 async fn write_http_response(
     stream: &mut TcpStream,
     status: &str,
     content_type: &str,
     body: &[u8],
 ) -> Result<()> {
-    let header = format!(
-        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n",
-        status,
-        content_type,
-        body.len()
-    );
-    stream.write_all(header.as_bytes()).await?;
-    stream.write_all(body).await?;
-    stream.flush().await?;
-    Ok(())
+    write_http_response_with_headers(stream, status, content_type, "", body).await
 }
 
 async fn read_http_request(stream: &mut TcpStream) -> Result<(String, String, Vec<u8>)> {
@@ -156,6 +175,46 @@ async fn handle_connection(
                 serde_json::to_vec(&payload)?.as_slice(),
             )
             .await?;
+        }
+        ("POST", "/api/export") => {
+            let req: ExportRequest = match serde_json::from_slice(&body) {
+                Ok(r) => r,
+                Err(e) => {
+                    let err = serde_json::to_vec(&json!({ "error": format!("JSON invalide: {}", e) }))?;
+                    write_http_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", &err).await?;
+                    return Ok(());
+                }
+            };
+            let Some(fmt) = ExportFormat::parse(&req.format) else {
+                let err = serde_json::to_vec(&json!({ "error": "Format inconnu (attendu: pdf, odt ou md)" }))?;
+                write_http_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", &err).await?;
+                return Ok(());
+            };
+            let bytes = match fmt {
+                ExportFormat::Markdown => Ok(export_markdown(&req.payload)),
+                ExportFormat::Odt => export_odt(&req.payload),
+                ExportFormat::Pdf => export_pdf(&req.payload),
+            };
+            match bytes {
+                Ok(data) => {
+                    let disp = format!(
+                        "Content-Disposition: attachment; filename=\"saps-albert-synthese.{}\"\r\n",
+                        fmt.extension()
+                    );
+                    write_http_response_with_headers(
+                        &mut stream,
+                        "200 OK",
+                        fmt.mime_type(),
+                        &disp,
+                        &data,
+                    )
+                    .await?;
+                }
+                Err(e) => {
+                    let err = serde_json::to_vec(&json!({ "error": e.to_string() }))?;
+                    write_http_response(&mut stream, "500 Internal Server Error", "application/json; charset=utf-8", &err).await?;
+                }
+            }
         }
         ("POST", "/api/ask") => {
             let req: AskRequest = match serde_json::from_slice(&body) {

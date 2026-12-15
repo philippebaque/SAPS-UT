@@ -1,0 +1,1241 @@
+use crate::albert::AlbertSource;
+use crate::updater::{APP_AUTHOR, APP_DATE, APP_EMAIL, APP_VERSION, APP_YEAR};
+use anyhow::Result;
+use serde::Deserialize;
+use std::io::{Cursor, Write};
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipWriter};
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ExportPayload {
+    pub role: String,
+    pub collection_name: String,
+    #[serde(default)]
+    pub collection_id: i64,
+    pub question: String,
+    pub answer: String,
+    #[serde(default)]
+    pub sources: Vec<AlbertSource>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExportFormat {
+    Markdown,
+    Odt,
+    Pdf,
+}
+
+impl ExportFormat {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "md" | "markdown" => Some(Self::Markdown),
+            "odt" => Some(Self::Odt),
+            "pdf" => Some(Self::Pdf),
+            _ => None,
+        }
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Markdown => "md",
+            Self::Odt => "odt",
+            Self::Pdf => "pdf",
+        }
+    }
+
+    pub fn mime_type(self) -> &'static str {
+        match self {
+            Self::Markdown => "text/markdown; charset=utf-8",
+            Self::Odt => "application/vnd.oasis.opendocument.text",
+            Self::Pdf => "application/pdf",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum MdBlock {
+    Heading { level: u8, text: String },
+    Paragraph(String),
+    BulletList(Vec<String>),
+    OrderedList(Vec<String>),
+    Blockquote(String),
+    Table { headers: Vec<String>, rows: Vec<Vec<String>> },
+    HorizontalRule,
+}
+
+#[derive(Debug, Clone)]
+enum InlineSpan {
+    Plain(String),
+    Bold(String),
+    Italic(String),
+    Code(String),
+}
+
+fn role_label(role: &str) -> &'static str {
+    match role.trim() {
+        "elu" | "élu" => "Vue Élu / Décideur",
+        _ => "Vue Médiateur SAPS",
+    }
+}
+
+fn is_table_sep(line: &str) -> bool {
+    let trimmed = line.trim();
+    if !trimmed.contains('|') || !trimmed.contains('-') {
+        return false;
+    }
+    trimmed
+        .chars()
+        .all(|c| matches!(c, '|' | '-' | ':' | ' ' | '\t'))
+}
+
+fn split_table_cells(line: &str) -> Vec<String> {
+    let mut s = line.trim();
+    if let Some(rest) = s.strip_prefix('|') {
+        s = rest;
+    }
+    if let Some(rest) = s.strip_suffix('|') {
+        s = rest;
+    }
+    s.split('|').map(|c| c.trim().to_string()).collect()
+}
+
+fn is_bullet_line(trimmed: &str) -> Option<&str> {
+    for prefix in ["- ", "* ", "• "] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            return Some(rest.trim());
+        }
+    }
+    None
+}
+
+fn is_ordered_line(trimmed: &str) -> Option<&str> {
+    let bytes = trimmed.as_bytes();
+    let mut idx = 0usize;
+    while idx < bytes.len() && bytes[idx].is_ascii_digit() {
+        idx += 1;
+    }
+    if idx > 0 && idx + 1 < bytes.len() && bytes[idx] == b'.' && bytes[idx + 1] == b' ' {
+        return Some(trimmed[idx + 2..].trim());
+    }
+    None
+}
+
+fn parse_markdown_blocks(md: &str) -> Vec<MdBlock> {
+    let normalized = md.replace("\r\n", "\n");
+    let lines: Vec<&str> = normalized.split('\n').collect();
+    let mut blocks = Vec::new();
+    let mut i = 0usize;
+
+    while i < lines.len() {
+        let trimmed = lines[i].trim();
+        if trimmed.is_empty() {
+            i += 1;
+            continue;
+        }
+        if trimmed.chars().all(|c| c == '-') && trimmed.len() >= 3
+            || trimmed.chars().all(|c| c == '*') && trimmed.len() >= 3
+        {
+            blocks.push(MdBlock::HorizontalRule);
+            i += 1;
+            continue;
+        }
+        if let Some(hashes) = trimmed.split_whitespace().next() {
+            if !hashes.is_empty() && hashes.len() <= 4 && hashes.chars().all(|c| c == '#') {
+                let rest = trimmed[hashes.len()..].trim();
+                if !rest.is_empty() {
+                    blocks.push(MdBlock::Heading {
+                        level: hashes.len() as u8,
+                        text: rest.to_string(),
+                    });
+                    i += 1;
+                    continue;
+                }
+            }
+        }
+        if trimmed.contains('|') && i + 1 < lines.len() && is_table_sep(lines[i + 1]) {
+            let headers = split_table_cells(trimmed);
+            i += 2;
+            let mut rows = Vec::new();
+            while i < lines.len() && lines[i].trim().contains('|') {
+                rows.push(split_table_cells(lines[i]));
+                i += 1;
+            }
+            blocks.push(MdBlock::Table { headers, rows });
+            continue;
+        }
+        if trimmed.starts_with('>') {
+            let mut q = Vec::new();
+            while i < lines.len() && lines[i].trim().starts_with('>') {
+                q.push(lines[i].trim().trim_start_matches('>').trim().to_string());
+                i += 1;
+            }
+            blocks.push(MdBlock::Blockquote(q.join(" ")));
+            continue;
+        }
+        if is_bullet_line(trimmed).is_some() {
+            let mut items = Vec::new();
+            while i < lines.len() {
+                if let Some(item) = is_bullet_line(lines[i].trim()) {
+                    items.push(item.to_string());
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            blocks.push(MdBlock::BulletList(items));
+            continue;
+        }
+        if is_ordered_line(trimmed).is_some() {
+            let mut items = Vec::new();
+            while i < lines.len() {
+                if let Some(item) = is_ordered_line(lines[i].trim()) {
+                    items.push(item.to_string());
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            blocks.push(MdBlock::OrderedList(items));
+            continue;
+        }
+
+        let mut para = Vec::new();
+        while i < lines.len() {
+            let cur = lines[i].trim();
+            if cur.is_empty()
+                || cur.starts_with('#')
+                || cur.starts_with('>')
+                || is_bullet_line(cur).is_some()
+                || is_ordered_line(cur).is_some()
+                || (cur.contains('|') && i + 1 < lines.len() && is_table_sep(lines[i + 1]))
+            {
+                break;
+            }
+            para.push(cur.to_string());
+            i += 1;
+        }
+        if !para.is_empty() {
+            blocks.push(MdBlock::Paragraph(para.join(" ")));
+        } else {
+            i += 1;
+        }
+    }
+
+    blocks
+}
+
+fn parse_inline_spans(text: &str) -> Vec<InlineSpan> {
+    let mut spans = Vec::new();
+    let mut rest = text;
+
+    while !rest.is_empty() {
+        let next_bold = rest.find("**");
+        let next_code = rest.find('`');
+        let next_italic = rest.find('*');
+
+        let earliest = [next_bold, next_code, next_italic]
+            .into_iter()
+            .flatten()
+            .min();
+
+        let Some(pos) = earliest else {
+            spans.push(InlineSpan::Plain(rest.to_string()));
+            break;
+        };
+
+        if pos > 0 {
+            spans.push(InlineSpan::Plain(rest[..pos].to_string()));
+            rest = &rest[pos..];
+        }
+
+        if rest.starts_with("**") {
+            if let Some(end) = rest[2..].find("**") {
+                spans.push(InlineSpan::Bold(rest[2..2 + end].to_string()));
+                rest = &rest[2 + end + 2..];
+                continue;
+            }
+        } else if rest.starts_with('`') {
+            if let Some(end) = rest[1..].find('`') {
+                spans.push(InlineSpan::Code(rest[1..1 + end].to_string()));
+                rest = &rest[1 + end + 1..];
+                continue;
+            }
+        } else if rest.starts_with('*') && !rest.starts_with("**") {
+            if let Some(end) = rest[1..].find('*') {
+                spans.push(InlineSpan::Italic(rest[1..1 + end].to_string()));
+                rest = &rest[1 + end + 1..];
+                continue;
+            }
+        }
+
+        let ch_len = rest.chars().next().map(char::len_utf8).unwrap_or(1);
+        spans.push(InlineSpan::Plain(rest[..ch_len].to_string()));
+        rest = &rest[ch_len..];
+    }
+
+    spans
+}
+
+fn strip_markdown_inline(text: &str) -> String {
+    let replaced = text
+        .replace("<br/>", "\n")
+        .replace("<br />", "\n")
+        .replace("<br>", "\n");
+    parse_inline_spans(&replaced)
+        .into_iter()
+        .map(|s| match s {
+            InlineSpan::Plain(t)
+            | InlineSpan::Bold(t)
+            | InlineSpan::Italic(t)
+            | InlineSpan::Code(t) => t,
+        })
+        .collect::<Vec<_>>()
+        .join("")
+}
+
+fn source_summary_label(idx: usize, src: &AlbertSource) -> String {
+    let meta = &src.metadata;
+    let mut tags = vec![format!("#{}", idx + 1)];
+    if let Some(et) = meta["entity_type"].as_str() {
+        tags.push(et.to_string());
+    }
+    if let Some(r) = meta["rnsr"].as_str().filter(|s| !s.is_empty()) {
+        tags.push(format!("RNSR: {}", r));
+    }
+    if let Some(id) = meta["id_hal"].as_str().filter(|s| !s.is_empty()) {
+        tags.push(format!("IdHAL: {}", id));
+    }
+    if let Some(r) = meta["reference"].as_str().filter(|s| !s.is_empty()) {
+        tags.push(r.to_string());
+    }
+    if let Some(c) = meta["code_projet_anr"].as_str().filter(|s| !s.is_empty()) {
+        tags.push(c.to_string());
+    }
+    if let Some(b) = meta["has_anr_saps"].as_bool() {
+        tags.push(format!("has_anr_saps: {}", b));
+    }
+    format!("[{}]", tags.join(" | "))
+}
+
+/// Exporte la synthèse complète en Markdown (.md).
+pub fn export_markdown(payload: &ExportPayload) -> Vec<u8> {
+    let mut out = String::new();
+    out.push_str("# SAPS-ALBERT — Synthèse d'aide à la décision\n\n");
+    out.push_str(&format!("- **Profil :** {}\n", role_label(&payload.role)));
+    out.push_str(&format!(
+        "- **Collection :** {} (id={})\n",
+        payload.collection_name, payload.collection_id
+    ));
+    out.push_str(&format!("- **Question :** {}\n", payload.question.trim()));
+    out.push_str(&format!(
+        "- **Généré par :** SAPS-ALBERT v{} ({}) — © {} {} ({})\n\n---\n\n",
+        APP_VERSION, APP_DATE, APP_YEAR, APP_AUTHOR, APP_EMAIL
+    ));
+    out.push_str(payload.answer.trim());
+    out.push_str("\n\n");
+
+    if !payload.sources.is_empty() {
+        out.push_str("---\n\n## Sources vérifiées utilisées par Albert\n\n");
+        for (idx, src) in payload.sources.iter().enumerate() {
+            out.push_str(&format!(
+                "### {}\n{}\n\n",
+                source_summary_label(idx, src),
+                src.content.trim()
+            ));
+        }
+    }
+
+    out.into_bytes()
+}
+
+fn xml_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            c if c.is_control() && c != '\n' && c != '\t' => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+fn render_odt_inline(text: &str) -> String {
+    let cleaned = text
+        .replace("<br/>", "\n")
+        .replace("<br />", "\n")
+        .replace("<br>", "\n");
+    let mut xml = String::new();
+    for span in parse_inline_spans(&cleaned) {
+        match span {
+            InlineSpan::Plain(t) => xml.push_str(&xml_escape(&t)),
+            InlineSpan::Bold(t) => {
+                xml.push_str("<text:span text:style-name=\"Bold\">");
+                xml.push_str(&xml_escape(&t));
+                xml.push_str("</text:span>");
+            }
+            InlineSpan::Italic(t) => {
+                xml.push_str("<text:span text:style-name=\"Italic\">");
+                xml.push_str(&xml_escape(&t));
+                xml.push_str("</text:span>");
+            }
+            InlineSpan::Code(t) => {
+                xml.push_str("<text:span text:style-name=\"Code\">");
+                xml.push_str(&xml_escape(&t));
+                xml.push_str("</text:span>");
+            }
+        }
+    }
+    xml.replace('\n', "<text:line-break/>")
+}
+
+/// Exporte la synthèse complète au format OpenDocument Text (.odt) compatible LibreOffice / Word.
+pub fn export_odt(payload: &ExportPayload) -> Result<Vec<u8>> {
+    let mut buf = Cursor::new(Vec::new());
+    let mut zip = ZipWriter::new(&mut buf);
+
+    let stored = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+    let deflated = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+
+    // 1. mimetype (doit impérativement être le premier fichier, non compressé)
+    zip.start_file("mimetype", stored)?;
+    zip.write_all(b"application/vnd.oasis.opendocument.text")?;
+
+    // 2. META-INF/manifest.xml
+    zip.start_file("META-INF/manifest.xml", deflated)?;
+    zip.write_all(
+        br##"<?xml version="1.0" encoding="UTF-8"?>
+<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.2">
+  <manifest:file-entry manifest:full-path="/" manifest:version="1.2" manifest:media-type="application/vnd.oasis.opendocument.text"/>
+  <manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/>
+  <manifest:file-entry manifest:full-path="styles.xml" manifest:media-type="text/xml"/>
+  <manifest:file-entry manifest:full-path="meta.xml" manifest:media-type="text/xml"/>
+</manifest:manifest>"##,
+    )?;
+
+    // 3. meta.xml
+    zip.start_file("meta.xml", deflated)?;
+    let meta_xml = format!(
+        r##"<?xml version="1.0" encoding="UTF-8"?>
+<office:document-meta xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0" office:version="1.2">
+  <office:meta>
+    <dc:title>{}</dc:title>
+    <dc:creator>{}</dc:creator>
+    <meta:generator>SAPS-ALBERT v{}</meta:generator>
+  </office:meta>
+</office:document-meta>"##,
+        xml_escape(payload.question.trim()),
+        xml_escape(APP_AUTHOR),
+        xml_escape(APP_VERSION)
+    );
+    zip.write_all(meta_xml.as_bytes())?;
+
+    // 4. styles.xml
+    zip.start_file("styles.xml", deflated)?;
+    zip.write_all(
+        br##"<?xml version="1.0" encoding="UTF-8"?>
+<office:document-styles xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" office:version="1.2">
+  <office:styles>
+    <style:default-style style:family="paragraph">
+      <style:paragraph-properties fo:line-height="135%" fo:margin-bottom="0.22cm"/>
+      <style:text-properties fo:font-family="Liberation Sans" fo:font-size="10.5pt" fo:color="#1a2433"/>
+    </style:default-style>
+    <style:style style:name="DocTitle" style:family="paragraph">
+      <style:paragraph-properties fo:margin-bottom="0.3cm" fo:padding="0.28cm" fo:background-color="#0f4c81"/>
+      <style:text-properties fo:font-size="15pt" fo:font-weight="bold" fo:color="#ffffff"/>
+    </style:style>
+    <style:style style:name="MetaBox" style:family="paragraph">
+      <style:paragraph-properties fo:margin-bottom="0.25cm" fo:padding="0.22cm" fo:background-color="#f4f6f9" fo:border="0.5pt solid #dce3ec"/>
+      <style:text-properties fo:font-size="9.5pt" fo:color="#334155"/>
+    </style:style>
+    <style:style style:name="Heading1" style:family="paragraph">
+      <style:paragraph-properties fo:margin-top="0.45cm" fo:margin-bottom="0.18cm" fo:border-bottom="1pt solid #dce3ec" fo:padding-bottom="0.08cm"/>
+      <style:text-properties fo:font-size="13.5pt" fo:font-weight="bold" fo:color="#0f4c81"/>
+    </style:style>
+    <style:style style:name="Heading2" style:family="paragraph">
+      <style:paragraph-properties fo:margin-top="0.35cm" fo:margin-bottom="0.15cm"/>
+      <style:text-properties fo:font-size="12pt" fo:font-weight="bold" fo:color="#0f365c"/>
+    </style:style>
+    <style:style style:name="Heading3" style:family="paragraph">
+      <style:paragraph-properties fo:margin-top="0.25cm" fo:margin-bottom="0.1cm"/>
+      <style:text-properties fo:font-size="11pt" fo:font-weight="bold" fo:color="#1b365d"/>
+    </style:style>
+    <style:style style:name="Blockquote" style:family="paragraph">
+      <style:paragraph-properties fo:margin-left="0.5cm" fo:padding="0.18cm" fo:background-color="#f8fafc" fo:border-left="2.5pt solid #0f4c81"/>
+      <style:text-properties fo:font-size="10pt" fo:font-style="italic" fo:color="#334155"/>
+    </style:style>
+    <style:style style:name="SourceCard" style:family="paragraph">
+      <style:paragraph-properties fo:margin-bottom="0.18cm" fo:padding="0.18cm" fo:background-color="#f8fafc" fo:border="0.5pt solid #dce3ec"/>
+      <style:text-properties fo:font-size="9pt" fo:color="#334155"/>
+    </style:style>
+    <style:style style:name="FooterNote" style:family="paragraph">
+      <style:paragraph-properties fo:margin-top="0.5cm" fo:border-top="0.5pt solid #dce3ec" fo:padding-top="0.15cm"/>
+      <style:text-properties fo:font-size="8.5pt" fo:color="#5a687c"/>
+    </style:style>
+  </office:styles>
+  <office:automatic-styles>
+    <style:page-layout style:name="pm1">
+      <style:page-layout-properties fo:page-width="21cm" fo:page-height="29.7cm" fo:margin-top="1.8cm" fo:margin-bottom="1.8cm" fo:margin-left="1.8cm" fo:margin-right="1.8cm"/>
+    </style:page-layout>
+  </office:automatic-styles>
+  <office:master-styles>
+    <style:master-page style:name="Standard" style:page-layout-name="pm1"/>
+  </office:master-styles>
+</office:document-styles>"##,
+    )?;
+
+    // 5. content.xml
+    let mut body_xml = String::new();
+    body_xml.push_str("<text:p text:style-name=\"DocTitle\">SAPS-ALBERT — Synthèse d'aide à la décision</text:p>\n");
+    body_xml.push_str(&format!(
+        "<text:p text:style-name=\"MetaBox\"><text:span text:style-name=\"Bold\">Profil :</text:span> {}<text:line-break/><text:span text:style-name=\"Bold\">Collection :</text:span> {} (id={})<text:line-break/><text:span text:style-name=\"Bold\">Question :</text:span> {}</text:p>\n",
+        xml_escape(role_label(&payload.role)),
+        xml_escape(&payload.collection_name),
+        payload.collection_id,
+        xml_escape(payload.question.trim()),
+    ));
+
+    let blocks = parse_markdown_blocks(&payload.answer);
+    for (idx_b, block) in blocks.iter().enumerate() {
+        match block {
+            MdBlock::Heading { level, text } => {
+                let st = match level {
+                    1 => "Heading1",
+                    2 => "Heading2",
+                    _ => "Heading3",
+                };
+                body_xml.push_str(&format!(
+                    "<text:h text:style-name=\"{}\" text:outline-level=\"{}\">{}</text:h>\n",
+                    st,
+                    (*level).min(3),
+                    render_odt_inline(text)
+                ));
+            }
+            MdBlock::Paragraph(text) => {
+                body_xml.push_str(&format!("<text:p>{}</text:p>\n", render_odt_inline(text)));
+            }
+            MdBlock::Blockquote(text) => {
+                body_xml.push_str(&format!(
+                    "<text:p text:style-name=\"Blockquote\">{}</text:p>\n",
+                    render_odt_inline(text)
+                ));
+            }
+            MdBlock::BulletList(items) => {
+                body_xml.push_str("<text:list text:style-name=\"BulletList\">\n");
+                for item in items {
+                    body_xml.push_str(&format!(
+                        "  <text:list-item><text:p>{}</text:p></text:list-item>\n",
+                        render_odt_inline(item)
+                    ));
+                }
+                body_xml.push_str("</text:list>\n");
+            }
+            MdBlock::OrderedList(items) => {
+                body_xml.push_str("<text:list text:style-name=\"OrderedList\">\n");
+                for item in items {
+                    body_xml.push_str(&format!(
+                        "  <text:list-item><text:p>{}</text:p></text:list-item>\n",
+                        render_odt_inline(item)
+                    ));
+                }
+                body_xml.push_str("</text:list>\n");
+            }
+            MdBlock::Table { headers, rows } => {
+                let cols = headers.len().max(1);
+                body_xml.push_str(&format!(
+                    "<table:table table:name=\"Tableau{}\" table:style-name=\"SapsTable\">\n",
+                    idx_b + 1
+                ));
+                body_xml.push_str(&format!(
+                    "<table:table-column table:style-name=\"SapsCol\" table:number-columns-repeated=\"{}\"/>\n",
+                    cols
+                ));
+                body_xml.push_str("<table:table-row>\n");
+                for h in headers {
+                    body_xml.push_str(&format!(
+                        "  <table:table-cell table:style-name=\"TableHeaderCell\" office:value-type=\"string\"><text:p text:style-name=\"TableHeaderText\">{}</text:p></table:table-cell>\n",
+                        render_odt_inline(h)
+                    ));
+                }
+                body_xml.push_str("</table:table-row>\n");
+                for row in rows {
+                    body_xml.push_str("<table:table-row>\n");
+                    for c_idx in 0..cols {
+                        let cell = row.get(c_idx).map(String::as_str).unwrap_or("");
+                        body_xml.push_str(&format!(
+                            "  <table:table-cell table:style-name=\"TableBodyCell\" office:value-type=\"string\"><text:p>{}</text:p></table:table-cell>\n",
+                            render_odt_inline(cell)
+                        ));
+                    }
+                    body_xml.push_str("</table:table-row>\n");
+                }
+                body_xml.push_str("</table:table>\n");
+            }
+            MdBlock::HorizontalRule => {
+                body_xml.push_str("<text:p>────────────────────────</text:p>\n");
+            }
+        }
+    }
+
+    if !payload.sources.is_empty() {
+        body_xml.push_str("<text:h text:style-name=\"Heading2\" text:outline-level=\"2\">Sources vérifiées utilisées par Albert</text:h>\n");
+        for (idx, src) in payload.sources.iter().enumerate() {
+            body_xml.push_str(&format!(
+                "<text:p text:style-name=\"SourceCard\"><text:span text:style-name=\"Bold\">{}</text:span><text:line-break/>{}</text:p>\n",
+                xml_escape(&source_summary_label(idx, src)),
+                xml_escape(src.content.trim())
+            ));
+        }
+    }
+
+    body_xml.push_str(&format!(
+        "<text:p text:style-name=\"FooterNote\">SAPS-ALBERT v{} ({}) · © {} {} — {}</text:p>\n",
+        xml_escape(APP_VERSION),
+        xml_escape(APP_DATE),
+        xml_escape(APP_YEAR),
+        xml_escape(APP_AUTHOR),
+        xml_escape(APP_EMAIL)
+    ));
+
+    let content_xml = format!(
+        r##"<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:fo="urn:oasis:names:tc:opendocument:xmlns:xsl-fo-compatible:1.0" office:version="1.2">
+  <office:automatic-styles>
+    <style:style style:name="Bold" style:family="text"><style:text-properties fo:font-weight="bold"/></style:style>
+    <style:style style:name="Italic" style:family="text"><style:text-properties fo:font-style="italic"/></style:style>
+    <style:style style:name="Code" style:family="text"><style:text-properties fo:font-family="Liberation Mono" fo:background-color="#eef2f6" fo:font-size="9.5pt"/></style:style>
+    <style:style style:name="SapsTable" style:family="table"><style:table-properties style:width="17.4cm" table:align="margins"/></style:style>
+    <style:style style:name="SapsCol" style:family="table-column"><style:table-column-properties style:use-optimal-column-width="true"/></style:style>
+    <style:style style:name="TableHeaderCell" style:family="table-cell"><style:table-cell-properties fo:background-color="#eef3f9" fo:padding="0.14cm" fo:border="0.5pt solid #cbd5e1"/></style:style>
+    <style:style style:name="TableBodyCell" style:family="table-cell"><style:table-cell-properties fo:padding="0.14cm" fo:border="0.5pt solid #dce3ec"/></style:style>
+    <style:style style:name="TableHeaderText" style:family="paragraph"><style:text-properties fo:font-weight="bold" fo:color="#0f365c" fo:font-size="9.5pt"/></style:style>
+    <text:list-style style:name="BulletList">
+      <text:list-level-style-bullet text:level="1" text:bullet-char="•"><style:list-level-properties text:space-before="0.4cm" text:min-label-width="0.35cm"/></text:list-level-style-bullet>
+    </text:list-style>
+    <text:list-style style:name="OrderedList">
+      <text:list-level-style-number text:level="1" style:num-suffix="." style:num-format="1"><style:list-level-properties text:space-before="0.4cm" text:min-label-width="0.45cm"/></text:list-level-style-number>
+    </text:list-style>
+  </office:automatic-styles>
+  <office:body>
+    <office:text>
+{}    </office:text>
+  </office:body>
+</office:document-content>"##,
+        body_xml
+    );
+
+    zip.start_file("content.xml", deflated)?;
+    zip.write_all(content_xml.as_bytes())?;
+    zip.finish()?;
+
+    Ok(buf.into_inner())
+}
+
+// ============================================================================
+// Générateur PDF 1.4 pur Rust (WinAnsi / CP1252 pour tous les accents français)
+// ============================================================================
+
+fn normalize_non_winansi(s: &str) -> String {
+    s.replace("1️⃣", "1.")
+        .replace("2️⃣", "2.")
+        .replace("3️⃣", "3.")
+        .replace("4️⃣", "4.")
+        .replace("5️⃣", "5.")
+        .replace('→', "->")
+        .replace('←', "<-")
+        .replace('↔', "<->")
+        .replace('✓', "[OK]")
+        .replace('⚠', "[!]")
+        .replace('\u{202F}', " ")
+        .replace('\u{2009}', " ")
+        .replace('\u{00A0}', " ")
+}
+
+fn char_to_winansi(ch: char) -> Option<u8> {
+    let cp = ch as u32;
+    if (0x20..=0x7E).contains(&cp) || (0xA0..=0xFF).contains(&cp) {
+        return Some(cp as u8);
+    }
+    match ch {
+        '€' => Some(0x80),
+        '‚' => Some(0x82),
+        'ƒ' => Some(0x83),
+        '„' => Some(0x84),
+        '…' => Some(0x85),
+        '†' => Some(0x86),
+        '‡' => Some(0x87),
+        'ˆ' => Some(0x88),
+        '‰' => Some(0x89),
+        'Š' => Some(0x8A),
+        '‹' => Some(0x8B),
+        'Œ' => Some(0x8C),
+        'Ž' => Some(0x8E),
+        '‘' => Some(0x91),
+        '’' => Some(0x92),
+        '“' => Some(0x93),
+        '”' => Some(0x94),
+        '•' => Some(0x95),
+        '–' => Some(0x96),
+        '—' => Some(0x97),
+        '˜' => Some(0x98),
+        '™' => Some(0x99),
+        'š' => Some(0x9A),
+        '›' => Some(0x9B),
+        'œ' => Some(0x9C),
+        'ž' => Some(0x9E),
+        'Ÿ' => Some(0x9F),
+        _ => None,
+    }
+}
+
+fn pdf_escape_winansi(text: &str) -> String {
+    let norm = normalize_non_winansi(text);
+    let mut out = String::with_capacity(norm.len() + 8);
+    for ch in norm.chars() {
+        let Some(byte) = char_to_winansi(ch) else {
+            continue;
+        };
+        match byte {
+            b'(' => out.push_str("\\("),
+            b')' => out.push_str("\\)"),
+            b'\\' => out.push_str("\\\\"),
+            0x20..=0x7E => out.push(byte as char),
+            b => out.push_str(&format!("\\{:03o}", b)),
+        }
+    }
+    out
+}
+
+fn approx_char_width(ch: char, font_size: f32) -> f32 {
+    let ratio = match ch {
+        'i' | 'l' | 'I' | '!' | '.' | ',' | ':' | ';' | '\'' | '|' => 0.28,
+        'f' | 'j' | 'r' | 't' | '(' | ')' | '[' | ']' => 0.34,
+        'm' | 'w' | 'M' | 'W' | 'Œ' | '—' => 0.80,
+        'A'..='Z' | 'À'..='Ý' => 0.66,
+        ' ' => 0.28,
+        _ => 0.54,
+    };
+    ratio * font_size
+}
+
+fn wrap_text(text: &str, max_width: f32, font_size: f32) -> Vec<String> {
+    let cleaned = normalize_non_winansi(text);
+    let mut lines = Vec::new();
+
+    for raw_line in cleaned.split('\n') {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            lines.push(String::new());
+            continue;
+        }
+        let mut current = String::new();
+        let mut cur_w = 0.0f32;
+        let space_w = approx_char_width(' ', font_size);
+
+        for word in trimmed.split_whitespace() {
+            let word_w: f32 = word.chars().map(|c| approx_char_width(c, font_size)).sum();
+            if !current.is_empty() && cur_w + space_w + word_w > max_width {
+                lines.push(current);
+                current = String::new();
+                cur_w = 0.0;
+            }
+            if word_w > max_width && current.is_empty() {
+                let mut part = String::new();
+                let mut part_w = 0.0f32;
+                for ch in word.chars() {
+                    let cw = approx_char_width(ch, font_size);
+                    if part_w + cw > max_width && !part.is_empty() {
+                        lines.push(part);
+                        part = String::new();
+                        part_w = 0.0;
+                    }
+                    part.push(ch);
+                    part_w += cw;
+                }
+                current = part;
+                cur_w = part_w;
+            } else {
+                if !current.is_empty() {
+                    current.push(' ');
+                    cur_w += space_w;
+                }
+                current.push_str(word);
+                cur_w += word_w;
+            }
+        }
+        if !current.is_empty() {
+            lines.push(current);
+        }
+    }
+
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
+}
+
+struct PdfBuilder {
+    pages: Vec<String>,
+    current: String,
+    y: f32,
+}
+
+const PAGE_W: f32 = 595.0;
+const PAGE_H: f32 = 842.0;
+const MARGIN_X: f32 = 46.0;
+const CONTENT_W: f32 = PAGE_W - 2.0 * MARGIN_X;
+const TOP_Y: f32 = PAGE_H - 48.0;
+const BOTTOM_Y: f32 = 54.0;
+
+impl PdfBuilder {
+    fn new() -> Self {
+        Self {
+            pages: Vec::new(),
+            current: String::new(),
+            y: TOP_Y,
+        }
+    }
+
+    fn ensure_space(&mut self, needed: f32) {
+        if self.y - needed < BOTTOM_Y {
+            self.new_page();
+        }
+    }
+
+    fn new_page(&mut self) {
+        if !self.current.is_empty() {
+            self.pages.push(std::mem::take(&mut self.current));
+        }
+        self.y = TOP_Y;
+    }
+
+    fn draw_rect(&mut self, x: f32, y_bottom: f32, w: f32, h: f32, fill_rgb: (f32, f32, f32), stroke_rgb: Option<(f32, f32, f32)>) {
+        self.current.push_str(&format!(
+            "q {:.3} {:.3} {:.3} rg {:.2} {:.2} {:.2} {:.2} re ",
+            fill_rgb.0, fill_rgb.1, fill_rgb.2, x, y_bottom, w, h
+        ));
+        if let Some(st) = stroke_rgb {
+            self.current.push_str(&format!(
+                "{:.3} {:.3} {:.3} RG 0.6 w B Q\n",
+                st.0, st.1, st.2
+            ));
+        } else {
+            self.current.push_str("f Q\n");
+        }
+    }
+
+    fn draw_text(&mut self, x: f32, y: f32, font: &str, size: f32, rgb: (f32, f32, f32), text: &str) {
+        let esc = pdf_escape_winansi(text);
+        self.current.push_str(&format!(
+            "BT /{} {:.1} Tf {:.3} {:.3} {:.3} rg 1 0 0 1 {:.2} {:.2} Tm ({}) Tj ET\n",
+            font, size, rgb.0, rgb.1, rgb.2, x, y, esc
+        ));
+    }
+
+    fn write_wrapped(&mut self, x: f32, max_w: f32, font: &str, size: f32, line_h: f32, rgb: (f32, f32, f32), text: &str) {
+        for line in wrap_text(text, max_w, size) {
+            self.ensure_space(line_h);
+            self.draw_text(x, self.y, font, size, rgb, &line);
+            self.y -= line_h;
+        }
+    }
+
+    fn finish_pages(mut self) -> Vec<String> {
+        if !self.current.is_empty() {
+            self.pages.push(self.current);
+        }
+        let total = self.pages.len().max(1);
+        let footer_left = format!(
+            "SAPS-ALBERT v{} ({}) - (c) {} {} ({})",
+            APP_VERSION, APP_DATE, APP_YEAR, APP_AUTHOR, APP_EMAIL
+        );
+        for (idx, page) in self.pages.iter_mut().enumerate() {
+            let line = format!(
+                "q 0.863 0.890 0.925 RG 0.6 w {:.2} 36.0 m {:.2} 36.0 l S Q\n",
+                MARGIN_X,
+                PAGE_W - MARGIN_X
+            );
+            let left_esc = pdf_escape_winansi(&footer_left);
+            let right_esc = pdf_escape_winansi(&format!("Page {}/{}", idx + 1, total));
+            page.push_str(&line);
+            page.push_str(&format!(
+                "BT /F1 8.0 Tf 0.353 0.408 0.486 rg 1 0 0 1 {:.2} 24.0 Tm ({}) Tj ET\n",
+                MARGIN_X, left_esc
+            ));
+            page.push_str(&format!(
+                "BT /F1 8.0 Tf 0.353 0.408 0.486 rg 1 0 0 1 {:.2} 24.0 Tm ({}) Tj ET\n",
+                PAGE_W - MARGIN_X - 48.0,
+                right_esc
+            ));
+        }
+        self.pages
+    }
+}
+
+/// Exporte la synthèse complète au format PDF (.pdf).
+pub fn export_pdf(payload: &ExportPayload) -> Result<Vec<u8>> {
+    let mut pdf = PdfBuilder::new();
+
+    // Bandeau titre
+    pdf.draw_rect(MARGIN_X, pdf.y - 24.0, CONTENT_W, 34.0, (0.059, 0.298, 0.506), None);
+    pdf.draw_text(
+        MARGIN_X + 12.0,
+        pdf.y - 12.0,
+        "F2",
+        13.5,
+        (1.0, 1.0, 1.0),
+        "SAPS-ALBERT - Synthese d'aide a la decision",
+    );
+    pdf.y -= 38.0;
+
+    // Cartouche métadonnées + question
+    let q_lines = wrap_text(&format!("Question : {}", payload.question.trim()), CONTENT_W - 20.0, 10.0);
+    let box_h = 34.0 + (q_lines.len() as f32 * 13.5);
+    pdf.draw_rect(
+        MARGIN_X,
+        pdf.y - box_h + 10.0,
+        CONTENT_W,
+        box_h,
+        (0.957, 0.965, 0.976),
+        Some((0.863, 0.890, 0.925)),
+    );
+    pdf.draw_text(
+        MARGIN_X + 10.0,
+        pdf.y - 6.0,
+        "F2",
+        9.5,
+        (0.059, 0.298, 0.506),
+        &format!(
+            "Profil : {}   |   Collection : {} (id={})",
+            role_label(&payload.role),
+            payload.collection_name,
+            payload.collection_id
+        ),
+    );
+    pdf.y -= 22.0;
+    for ql in q_lines {
+        pdf.draw_text(MARGIN_X + 10.0, pdf.y, "F2", 10.0, (0.102, 0.141, 0.200), &ql);
+        pdf.y -= 13.5;
+    }
+    pdf.y -= 14.0;
+
+    // Corps Markdown
+    for block in parse_markdown_blocks(&payload.answer) {
+        match block {
+            MdBlock::Heading { level, text } => {
+                let clean = strip_markdown_inline(&text);
+                let (size, lh) = match level {
+                    1 => (13.0, 17.0),
+                    2 => (11.5, 15.5),
+                    _ => (10.5, 14.0),
+                };
+                pdf.y -= 4.0;
+                pdf.ensure_space(lh + 6.0);
+                pdf.write_wrapped(MARGIN_X, CONTENT_W, "F2", size, lh, (0.059, 0.212, 0.361), &clean);
+                pdf.y -= 2.0;
+            }
+            MdBlock::Paragraph(text) => {
+                let clean = strip_markdown_inline(&text);
+                pdf.write_wrapped(MARGIN_X, CONTENT_W, "F1", 10.0, 13.5, (0.102, 0.141, 0.200), &clean);
+                pdf.y -= 5.0;
+            }
+            MdBlock::Blockquote(text) => {
+                let clean = strip_markdown_inline(&text);
+                let lines = wrap_text(&clean, CONTENT_W - 22.0, 9.5);
+                let h = (lines.len() as f32 * 13.0) + 10.0;
+                pdf.ensure_space(h);
+                pdf.draw_rect(
+                    MARGIN_X,
+                    pdf.y - h + 10.0,
+                    CONTENT_W,
+                    h,
+                    (0.973, 0.980, 0.988),
+                    Some((0.863, 0.890, 0.925)),
+                );
+                pdf.draw_rect(MARGIN_X, pdf.y - h + 10.0, 3.0, h, (0.059, 0.298, 0.506), None);
+                pdf.y -= 2.0;
+                for l in lines {
+                    pdf.draw_text(MARGIN_X + 12.0, pdf.y, "F3", 9.5, (0.20, 0.255, 0.333), &l);
+                    pdf.y -= 13.0;
+                }
+                pdf.y -= 8.0;
+            }
+            MdBlock::BulletList(items) => {
+                for item in items {
+                    let clean = strip_markdown_inline(&item);
+                    let wrapped = wrap_text(&clean, CONTENT_W - 18.0, 10.0);
+                    for (idx, l) in wrapped.into_iter().enumerate() {
+                        pdf.ensure_space(13.5);
+                        if idx == 0 {
+                            pdf.draw_text(MARGIN_X + 6.0, pdf.y, "F2", 10.0, (0.059, 0.298, 0.506), "-");
+                        }
+                        pdf.draw_text(MARGIN_X + 16.0, pdf.y, "F1", 10.0, (0.102, 0.141, 0.200), &l);
+                        pdf.y -= 13.5;
+                    }
+                }
+                pdf.y -= 4.0;
+            }
+            MdBlock::OrderedList(items) => {
+                for (num, item) in items.iter().enumerate() {
+                    let clean = strip_markdown_inline(item);
+                    let wrapped = wrap_text(&clean, CONTENT_W - 22.0, 10.0);
+                    for (idx, l) in wrapped.into_iter().enumerate() {
+                        pdf.ensure_space(13.5);
+                        if idx == 0 {
+                            pdf.draw_text(
+                                MARGIN_X + 4.0,
+                                pdf.y,
+                                "F2",
+                                10.0,
+                                (0.059, 0.298, 0.506),
+                                &format!("{}.", num + 1),
+                            );
+                        }
+                        pdf.draw_text(MARGIN_X + 22.0, pdf.y, "F1", 10.0, (0.102, 0.141, 0.200), &l);
+                        pdf.y -= 13.5;
+                    }
+                }
+                pdf.y -= 4.0;
+            }
+            MdBlock::Table { headers, rows } => {
+                let cols = headers.len().max(1);
+                let col_w = CONTENT_W / (cols as f32);
+                let cell_font = 8.5f32;
+                let cell_lh = 11.5f32;
+
+                let draw_row = |pdf: &mut PdfBuilder, cells: &[String], is_header: bool| {
+                    let mut wrapped_cols: Vec<Vec<String>> = Vec::with_capacity(cols);
+                    let mut max_lines = 1usize;
+                    for c in 0..cols {
+                        let txt = cells.get(c).map(String::as_str).unwrap_or("");
+                        let clean = strip_markdown_inline(txt);
+                        let lines = wrap_text(&clean, col_w - 10.0, cell_font);
+                        max_lines = max_lines.max(lines.len());
+                        wrapped_cols.push(lines);
+                    }
+                    let row_h = (max_lines as f32 * cell_lh) + 8.0;
+                    pdf.ensure_space(row_h + 2.0);
+                    let top = pdf.y + 4.0;
+                    let fill = if is_header {
+                        (0.933, 0.953, 0.976)
+                    } else {
+                        (1.0, 1.0, 1.0)
+                    };
+                    let font = if is_header { "F2" } else { "F1" };
+                    let color = if is_header {
+                        (0.059, 0.212, 0.361)
+                    } else {
+                        (0.102, 0.141, 0.200)
+                    };
+                    for c in 0..cols {
+                        let cx = MARGIN_X + (c as f32 * col_w);
+                        pdf.draw_rect(
+                            cx,
+                            top - row_h,
+                            col_w,
+                            row_h,
+                            fill,
+                            Some((0.820, 0.855, 0.902)),
+                        );
+                        let mut cy = top - 11.0;
+                        for line in &wrapped_cols[c] {
+                            pdf.draw_text(cx + 5.0, cy, font, cell_font, color, line);
+                            cy -= cell_lh;
+                        }
+                    }
+                    pdf.y = top - row_h - 4.0;
+                };
+
+                pdf.y -= 4.0;
+                draw_row(&mut pdf, &headers, true);
+                for row in rows {
+                    draw_row(&mut pdf, &row, false);
+                }
+                pdf.y -= 6.0;
+            }
+            MdBlock::HorizontalRule => {
+                pdf.ensure_space(10.0);
+                pdf.current.push_str(&format!(
+                    "q 0.863 0.890 0.925 RG 0.7 w {:.2} {:.2} m {:.2} {:.2} l S Q\n",
+                    MARGIN_X,
+                    pdf.y,
+                    PAGE_W - MARGIN_X,
+                    pdf.y
+                ));
+                pdf.y -= 10.0;
+            }
+        }
+    }
+
+    // Sources vérifiées
+    if !payload.sources.is_empty() {
+        pdf.y -= 6.0;
+        pdf.ensure_space(28.0);
+        pdf.write_wrapped(
+            MARGIN_X,
+            CONTENT_W,
+            "F2",
+            11.5,
+            15.5,
+            (0.059, 0.298, 0.506),
+            "Sources vérifiées utilisées par Albert",
+        );
+        pdf.y -= 2.0;
+        for (idx, src) in payload.sources.iter().enumerate() {
+            let label = source_summary_label(idx, src);
+            pdf.ensure_space(24.0);
+            pdf.write_wrapped(MARGIN_X, CONTENT_W, "F2", 8.5, 11.0, (0.059, 0.298, 0.506), &label);
+            pdf.write_wrapped(
+                MARGIN_X + 6.0,
+                CONTENT_W - 6.0,
+                "F1",
+                8.5,
+                11.0,
+                (0.200, 0.255, 0.333),
+                src.content.trim(),
+            );
+            pdf.y -= 4.0;
+        }
+    }
+
+    let pages = pdf.finish_pages();
+
+    // Assemblage binaire PDF 1.4 avec table xref exacte
+    // Objets: 1=Catalog, 2=Pages, 3..6=Fonts(F1..F4), 7..=Page + Content pairs
+    let mut out = Vec::<u8>::new();
+    out.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
+
+    let mut offsets: Vec<usize> = vec![0]; // index 0 inutilisé (objet 0 libre)
+    let mut push_obj = |id: usize, body: &[u8]| {
+        while offsets.len() <= id {
+            offsets.push(0);
+        }
+        offsets[id] = out.len();
+        out.extend_from_slice(format!("{} 0 obj\n", id).as_bytes());
+        out.extend_from_slice(body);
+        out.extend_from_slice(b"\nendobj\n");
+    };
+
+    let page_count = pages.len();
+    let first_page_obj = 7usize;
+    let page_ids: Vec<String> = (0..page_count)
+        .map(|i| format!("{} 0 R", first_page_obj + i * 2))
+        .collect();
+
+    push_obj(1, b"<< /Type /Catalog /Pages 2 0 R >>");
+    push_obj(
+        2,
+        format!(
+            "<< /Type /Pages /Count {} /Kids [{}] >>",
+            page_count,
+            page_ids.join(" ")
+        )
+        .as_bytes(),
+    );
+    push_obj(3, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
+    push_obj(4, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>");
+    push_obj(5, b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique /Encoding /WinAnsiEncoding >>");
+    push_obj(6, b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>");
+
+    for (i, stream_str) in pages.iter().enumerate() {
+        let page_id = first_page_obj + i * 2;
+        let content_id = page_id + 1;
+        let page_dict = format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.0} {:.0}] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R >> >> /Contents {} 0 R >>",
+            PAGE_W, PAGE_H, content_id
+        );
+        push_obj(page_id, page_dict.as_bytes());
+
+        let stream_bytes = stream_str.as_bytes();
+        let content_obj = format!(
+            "<< /Length {} >>\nstream\n{}\nendstream",
+            stream_bytes.len(),
+            stream_str
+        );
+        push_obj(content_id, content_obj.as_bytes());
+    }
+
+    let xref_offset = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n", offsets.len()).as_bytes());
+    out.extend_from_slice(b"0000000000 65535 f \n");
+    for off in offsets.iter().skip(1) {
+        out.extend_from_slice(format!("{:010} 00000 n \n", off).as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
+            offsets.len(),
+            xref_offset
+        )
+        .as_bytes(),
+    );
+
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::io::Read;
+    use zip::ZipArchive;
+
+    fn sample_payload() -> ExportPayload {
+        ExportPayload {
+            role: "mediateur".to_string(),
+            collection_name: "SAPS Toulouse".to_string(),
+            collection_id: 402721,
+            question: "Quels laboratoires travaillent sur l'IA à l'UT ?".to_string(),
+            answer: "# 1. Experts identifiés\n\nRéponse avec **accents** (`IdHAL`), € et œuvre.\n\n| Laboratoire | Domaine | SAPS |\n| --- | --- | --- |\n| IRIT (UMR 5505) | IA & données | Non |\n\n- Élément 1\n- Élément 2\n\n> Note de médiation territoriale.".to_string(),
+            sources: vec![AlbertSource {
+                content: "IRIT travaille sur l'apprentissage automatique à Toulouse.".to_string(),
+                metadata: json!({
+                    "source_type": "laboratoire",
+                    "lab_name": "IRIT",
+                    "rnsr": "200317720R"
+                }),
+            }],
+        }
+    }
+
+    #[test]
+    fn test_export_markdown() {
+        let md_bytes = export_markdown(&sample_payload());
+        let md = String::from_utf8(md_bytes).expect("Valid UTF-8 Markdown");
+        assert!(md.contains("Quels laboratoires travaillent sur l'IA à l'UT ?"));
+        assert!(md.contains("IRIT (UMR 5505)"));
+        assert!(md.contains("Philippe BAQUÉ"));
+    }
+
+    #[test]
+    fn test_export_odt_valid_zip_and_xml() {
+        let bytes = export_odt(&sample_payload()).expect("ODT export should succeed");
+        assert!(bytes.starts_with(b"PK"));
+        let mut archive = ZipArchive::new(Cursor::new(bytes)).expect("Valid ZIP");
+        let mut content = String::new();
+        archive
+            .by_name("content.xml")
+            .expect("content.xml present")
+            .read_to_string(&mut content)
+            .unwrap();
+        assert!(content.contains("IRIT (UMR 5505)"));
+        assert!(content.contains("table:table"));
+        assert!(archive.by_name("mimetype").is_ok());
+        assert!(archive.by_name("styles.xml").is_ok());
+    }
+
+    #[test]
+    fn test_export_pdf_structure_and_winansi() {
+        let bytes = export_pdf(&sample_payload()).expect("PDF export should succeed");
+        let pdf_str = String::from_utf8_lossy(&bytes);
+        assert!(pdf_str.starts_with("%PDF-1.4"));
+        assert!(pdf_str.contains("WinAnsiEncoding"));
+        assert!(pdf_str.contains("\\340")); // 'à' in WinAnsi octal
+        assert!(pdf_str.contains("\\200")); // '€' in WinAnsi octal
+        assert!(pdf_str.trim_end().ends_with("%%EOF"));
+    }
+}

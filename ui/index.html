@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SAPS-ALBERT v1.2.1 — Aide à la décision (Université de Toulouse)</title>
+  <title>SAPS-ALBERT v1.3.0 — Aide à la décision (Université de Toulouse)</title>
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -15,7 +15,7 @@
           <button type="button" class="btn-header" id="helpToggleBtn" title="Objectifs, mode d'emploi et à propos">? Aide</button>
         </div>
         <div class="brand">
-          <h1>SAPS-ALBERT · Moteur d'aide à la décision <span class="ver-badge" id="headerVerBadge">v1.2.1</span></h1>
+          <h1>SAPS-ALBERT · Moteur d'aide à la décision <span class="ver-badge" id="headerVerBadge">v1.3.0</span></h1>
           <p>Université de Toulouse / COMUE · HAL · Data ANR SAPS · scanR · Toulouse Métropole</p>
         </div>
       </div>
@@ -73,7 +73,7 @@
             <li>Cliquez sur <strong>⚙ Paramètres</strong> en haut à gauche pour saisir votre jeton <code>ALBERT_API_KEY</code> (obtenu via ProConnect sur <code>ia.numerique.gouv.fr</code>) et l'enregistrer.</li>
             <li>Si besoin, mettez à jour le corpus local via <em>Moissonner les données</em> puis <em>Indexer dans Albert</em>.</li>
             <li>Choisissez votre profil (<strong>Vue Médiateur SAPS</strong> ou <strong>Vue Élu / Décideur</strong>), saisissez votre question ou cliquez sur un exemple.</li>
-            <li>Consultez la synthèse sourcée, vérifiez les 10 fiches retenues et exportez en <strong>Markdown</strong> ou <strong>PDF</strong>.</li>
+            <li>Consultez la synthèse sourcée, vérifiez les 10 fiches retenues et sauvegardez le résultat en <strong>PDF</strong>, <strong>ODT</strong> (LibreOffice) ou <strong>Markdown</strong>.</li>
           </ol>
         </div>
         <div class="help-block">
@@ -97,7 +97,7 @@
       </div>
       <div class="about-bar" id="aboutBar">
         <span><strong>Auteur :</strong> Philippe BAQUÉ (<a href="mailto:philippe@baque.fr">philippe@baque.fr</a>)</span>
-        <span><strong>Version :</strong> 1.2.1 (15 décembre 2026)</span>
+        <span><strong>Version :</strong> 1.3.0 (15 décembre 2026)</span>
         <span><strong>Copyright :</strong> © 2026 Philippe BAQUÉ</span>
       </div>
     </section>
@@ -141,10 +141,14 @@
           <span id="resultTiming"></span>
         </div>
         <div class="result-tools">
-          <button type="button" class="btn-secondary" id="copyBtn">Copier Markdown</button>
-          <button type="button" class="btn-secondary" id="printBtn">Imprimer / PDF</button>
+          <button type="button" class="btn-secondary" id="exportPdfBtn">Sauvegarder PDF</button>
+          <button type="button" class="btn-secondary" id="exportOdtBtn">Sauvegarder ODT</button>
+          <button type="button" class="btn-secondary" id="exportMdBtn">Sauvegarder Markdown</button>
+          <button type="button" class="btn-secondary" id="copyBtn">Copier</button>
         </div>
       </div>
+
+      <div class="export-status" id="exportStatus"></div>
 
       <div class="question-banner" id="resultQuestion"></div>
       <div class="markdown-body" id="answerBody"></div>
@@ -161,7 +165,7 @@
     </section>
 
     <footer class="app-footer" id="appFooter">
-      SAPS-ALBERT <strong>v1.2.1</strong> (15 décembre 2026) · © 2026 <strong>Philippe BAQUÉ</strong> — <a href="mailto:philippe@baque.fr">philippe@baque.fr</a>
+      SAPS-ALBERT <strong>v1.3.0</strong> (15 décembre 2026) · © 2026 <strong>Philippe BAQUÉ</strong> — <a href="mailto:philippe@baque.fr">philippe@baque.fr</a>
     </footer>
   </main>
 

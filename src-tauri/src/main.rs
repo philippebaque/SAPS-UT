@@ -4,6 +4,7 @@ use saps_harvester::albert::{
     get_collection_status_with_auth, push_to_albert_with_auth, query_albert_rag_with_auth,
     AlbertCollectionStatus, AlbertRagResult, DEFAULT_COLLECTION_NAME,
 };
+use saps_harvester::export::{export_markdown, export_odt, export_pdf, ExportFormat, ExportPayload};
 use saps_harvester::harvester::{build_http_client, run_harvest, HarvestSummary};
 use saps_harvester::updater::{check_latest_release, get_app_info, AppInfo, UpdateCheckResult};
 use saps_harvester::Client;
@@ -14,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
 use tauri::{AppHandle, Manager, State};
+use tauri_plugin_dialog::DialogExt;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct DesktopConfig {
@@ -274,6 +276,49 @@ async fn check_for_updates(state: State<'_, AppState>) -> Result<UpdateCheckResu
 }
 
 #[tauri::command]
+async fn export_result_cmd(
+    format: String,
+    payload: ExportPayload,
+    app: AppHandle,
+) -> Result<Option<String>, String> {
+    let fmt = ExportFormat::parse(&format)
+        .ok_or_else(|| format!("Format d'export inconnu '{}'", format))?;
+
+    let bytes = match fmt {
+        ExportFormat::Markdown => export_markdown(&payload),
+        ExportFormat::Odt => export_odt(&payload).map_err(|e| e.to_string())?,
+        ExportFormat::Pdf => export_pdf(&payload).map_err(|e| e.to_string())?,
+    };
+
+    let filter_label = match fmt {
+        ExportFormat::Pdf => "Document PDF",
+        ExportFormat::Odt => "Document OpenDocument (.odt)",
+        ExportFormat::Markdown => "Document Markdown (.md)",
+    };
+    let default_name = format!("saps-albert-synthese.{}", fmt.extension());
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_file_name(&default_name)
+        .add_filter(filter_label, &[fmt.extension()])
+        .save_file(move |picked| {
+            let _ = tx.send(picked);
+        });
+
+    let picked = rx.await.map_err(|e| e.to_string())?;
+    let Some(file_path) = picked else {
+        return Ok(None);
+    };
+    let path = file_path
+        .into_path()
+        .map_err(|e| format!("Chemin non pris en charge : {}", e))?;
+
+    fs::write(&path, bytes).map_err(|e| format!("Échec écriture fichier : {}", e))?;
+    Ok(Some(path.display().to_string()))
+}
+
+#[tauri::command]
 fn open_download_and_quit(url: String, app: AppHandle) -> Result<(), String> {
     let trimmed = url.trim();
     if !trimmed.starts_with("https://github.com/philippebaque/SAPS-ALBERT") {
@@ -296,6 +341,7 @@ fn main() {
     let client = build_http_client().expect("Impossible d'initialiser le client HTTP");
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let config_dir = app
                 .path()
@@ -325,6 +371,7 @@ fn main() {
             push_albert_cmd,
             check_for_updates,
             open_download_and_quit,
+            export_result_cmd,
         ])
         .run(tauri::generate_context!())
         .expect("Erreur au démarrage de l'application SAPS-ALBERT");

@@ -57,7 +57,7 @@ export ALBERT_API_KEY="votre_jeton_bearer_proconnect"
 # puis ouvrir http://127.0.0.1:8080
 ```
 
-L’interface web charge automatiquement la clé `ALBERT_API_KEY` depuis `instance_albert.sh` (s’il est présent) ou depuis l’environnement, propose le sélecteur **Vue Médiateur SAPS / Vue Élu**, des questions types, le rendu Markdown lisible (tableaux, titres, listes, export/impression PDF) et le détail des sources vérifiées utilisées par Albert.
+L’interface web charge automatiquement la clé `ALBERT_API_KEY` depuis `instance_albert.sh` (s’il est présent) ou depuis l’environnement, propose le sélecteur **Vue Médiateur SAPS / Vue Élu**, des questions types, le rendu Markdown lisible (tableaux, titres, listes, sauvegarde directe en **PDF**, **ODT** et **Markdown**) et le détail des sources vérifiées utilisées par Albert.
 
 ### 5. Application Desktop multiplateforme (Rust + Tauri v2)
 
