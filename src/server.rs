@@ -7,6 +7,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 const INDEX_HTML: &str = include_str!("../ui/index.html");
+const STYLES_CSS: &str = include_str!("../ui/styles.css");
+const APP_JS: &str = include_str!("../ui/app.js");
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
 
 #[derive(Deserialize)]
@@ -96,6 +98,24 @@ async fn handle_connection(
                 "200 OK",
                 "text/html; charset=utf-8",
                 INDEX_HTML.as_bytes(),
+            )
+            .await?;
+        }
+        ("GET", "/styles.css") => {
+            write_http_response(
+                &mut stream,
+                "200 OK",
+                "text/css; charset=utf-8",
+                STYLES_CSS.as_bytes(),
+            )
+            .await?;
+        }
+        ("GET", "/app.js") => {
+            write_http_response(
+                &mut stream,
+                "200 OK",
+                "application/javascript; charset=utf-8",
+                APP_JS.as_bytes(),
             )
             .await?;
         }
