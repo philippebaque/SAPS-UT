@@ -499,13 +499,93 @@ async fn search_collection(
         .collect())
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct AlbertSource {
+    pub content: String,
+    pub metadata: Value,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AlbertRagResult {
+    pub collection_id: i64,
+    pub collection_name: String,
+    pub role: String,
+    pub question: String,
+    pub answer: String,
+    pub sources: Vec<AlbertSource>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct AlbertCollectionStatus {
+    pub connected: bool,
+    pub collection_name: String,
+    pub collection_id: Option<i64>,
+    pub documents: i64,
+    pub error: Option<String>,
+}
+
+/// Vérifie la disponibilité de la collection Albert cible (utilisé par l'interface Web).
+pub async fn get_collection_status(client: &Client, collection_name: &str) -> AlbertCollectionStatus {
+    let Ok((api_key, base_url)) = albert_auth() else {
+        return AlbertCollectionStatus {
+            connected: false,
+            collection_name: collection_name.to_string(),
+            collection_id: None,
+            documents: 0,
+            error: Some("ALBERT_API_KEY manquante".to_string()),
+        };
+    };
+
+    match find_existing_collection(client, &base_url, &api_key, collection_name).await {
+        Ok(Some(cid)) => {
+            let docs_count = client
+                .get(format!("{}/collections/{}", base_url, cid))
+                .bearer_auth(&api_key)
+                .send()
+                .await
+                .ok()
+                .and_then(|r| if r.status().is_success() { Some(r) } else { None });
+            let documents = if let Some(resp) = docs_count {
+                resp.json::<Value>()
+                    .await
+                    .ok()
+                    .and_then(|v| v["documents"].as_i64())
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+            AlbertCollectionStatus {
+                connected: true,
+                collection_name: collection_name.to_string(),
+                collection_id: Some(cid),
+                documents,
+                error: None,
+            }
+        }
+        Ok(None) => AlbertCollectionStatus {
+            connected: true,
+            collection_name: collection_name.to_string(),
+            collection_id: None,
+            documents: 0,
+            error: Some(format!("Collection '{}' introuvable", collection_name)),
+        },
+        Err(e) => AlbertCollectionStatus {
+            connected: false,
+            collection_name: collection_name.to_string(),
+            collection_id: None,
+            documents: 0,
+            error: Some(e.to_string()),
+        },
+    }
+}
+
 /// Exécute le pipeline RAG complet Albert : hybrid search (40) -> rerank (10) -> chat completions.
-pub async fn ask_albert(
+pub async fn query_albert_rag(
     client: &Client,
     collection_name: &str,
     role: &str,
     question: &str,
-) -> Result<()> {
+) -> Result<AlbertRagResult> {
     let (api_key, base_url) = albert_auth()?;
     let collection_id = find_existing_collection(client, &base_url, &api_key, collection_name)
         .await?
@@ -516,6 +596,17 @@ pub async fn ask_albert(
                 collection_name
             )
         })?;
+
+    let system_prompt = match role {
+        "elu" | "élu" => PROMPT_ELU,
+        "mediateur" | "médiateur" | "saps" => PROMPT_MEDIATEUR,
+        _ => {
+            return Err(anyhow!(
+                "Rôle inconnu '{}'. Valeurs attendues : 'elu' ou 'mediateur'.",
+                role
+            ))
+        }
+    };
 
     // Retry court si l'indexation asynchrone d'Albert vient tout juste de se terminer
     let mut candidates = Vec::new();
@@ -538,11 +629,17 @@ pub async fn ask_albert(
     }
 
     if candidates.is_empty() {
-        println!(
-            "Aucun passage pertinent trouvé dans la collection '{}' (id={}).",
-            collection_name, collection_id
-        );
-        return Ok(());
+        return Ok(AlbertRagResult {
+            collection_id,
+            collection_name: collection_name.to_string(),
+            role: role.to_string(),
+            question: question.to_string(),
+            answer: format!(
+                "Aucun passage pertinent trouvé dans la collection '{}' (id={}).",
+                collection_name, collection_id
+            ),
+            sources: Vec::new(),
+        });
     }
 
     let docs_for_rerank: Vec<String> = candidates.iter().map(|(c, _)| c.clone()).collect();
@@ -588,17 +685,6 @@ pub async fn ask_albert(
         .collect::<Vec<_>>()
         .join("\n\n");
 
-    let system_prompt = match role {
-        "elu" | "élu" => PROMPT_ELU,
-        "mediateur" | "médiateur" | "saps" => PROMPT_MEDIATEUR,
-        _ => {
-            return Err(anyhow!(
-                "Rôle inconnu '{}'. Valeurs attendues : 'elu' ou 'mediateur'.",
-                role
-            ))
-        }
-    };
-
     let chat_resp: Value = client
         .post(format!("{}/chat/completions", base_url))
         .bearer_auth(&api_key)
@@ -625,7 +711,32 @@ pub async fn ask_albert(
 
     let answer = chat_resp["choices"][0]["message"]["content"]
         .as_str()
-        .unwrap_or("(Réponse vide)");
-    println!("{}", answer);
+        .unwrap_or("(Réponse vide)")
+        .to_string();
+
+    let sources = selected
+        .into_iter()
+        .map(|(content, metadata)| AlbertSource { content, metadata })
+        .collect();
+
+    Ok(AlbertRagResult {
+        collection_id,
+        collection_name: collection_name.to_string(),
+        role: role.to_string(),
+        question: question.to_string(),
+        answer,
+        sources,
+    })
+}
+
+/// Exécute le pipeline RAG complet Albert en ligne de commande.
+pub async fn ask_albert(
+    client: &Client,
+    collection_name: &str,
+    role: &str,
+    question: &str,
+) -> Result<()> {
+    let result = query_albert_rag(client, collection_name, role, question).await?;
+    println!("{}", result.answer);
     Ok(())
 }

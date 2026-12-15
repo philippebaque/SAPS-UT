@@ -1,0 +1,207 @@
+use crate::albert::{get_collection_status, query_albert_rag};
+use anyhow::{Context, Result};
+use reqwest::Client;
+use serde::Deserialize;
+use serde_json::json;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+const INDEX_HTML: &str = include_str!("web.html");
+const MAX_REQUEST_BYTES: usize = 1024 * 1024;
+
+#[derive(Deserialize)]
+struct AskRequest {
+    question: String,
+    role: Option<String>,
+    collection: Option<String>,
+}
+
+async fn write_http_response(
+    stream: &mut TcpStream,
+    status: &str,
+    content_type: &str,
+    body: &[u8],
+) -> Result<()> {
+    let header = format!(
+        "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\n\r\n",
+        status,
+        content_type,
+        body.len()
+    );
+    stream.write_all(header.as_bytes()).await?;
+    stream.write_all(body).await?;
+    stream.flush().await?;
+    Ok(())
+}
+
+async fn read_http_request(stream: &mut TcpStream) -> Result<(String, String, Vec<u8>)> {
+    let mut buf = Vec::with_capacity(4096);
+    let mut chunk = [0u8; 2048];
+    let header_end;
+
+    loop {
+        let n = stream.read(&mut chunk).await?;
+        if n == 0 {
+            return Err(anyhow::anyhow!("Connexion fermée"));
+        }
+        buf.extend_from_slice(&chunk[..n]);
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            header_end = pos + 4;
+            break;
+        }
+        if buf.len() > 64 * 1024 {
+            return Err(anyhow::anyhow!("En-têtes HTTP trop volumineux"));
+        }
+    }
+
+    let header_str = String::from_utf8_lossy(&buf[..header_end]);
+    let mut lines = header_str.lines();
+    let request_line = lines.next().unwrap_or("");
+    let mut parts = request_line.split_whitespace();
+    let method = parts.next().unwrap_or("").to_string();
+    let raw_path = parts.next().unwrap_or("/");
+    let path = raw_path.split('?').next().unwrap_or("/").to_string();
+
+    let content_length: usize = lines
+        .filter_map(|l| l.split_once(':'))
+        .find(|(k, _)| k.trim().eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, v)| v.trim().parse().ok())
+        .unwrap_or(0)
+        .min(MAX_REQUEST_BYTES);
+
+    let mut body = buf[header_end..].to_vec();
+    while body.len() < content_length {
+        let n = stream.read(&mut chunk).await?;
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&chunk[..n]);
+    }
+    body.truncate(content_length);
+
+    Ok((method, path, body))
+}
+
+async fn handle_connection(
+    mut stream: TcpStream,
+    client: Client,
+    default_collection: String,
+) -> Result<()> {
+    let (method, path, body) = read_http_request(&mut stream).await?;
+
+    match (method.as_str(), path.as_str()) {
+        ("GET", "/") | ("GET", "/index.html") => {
+            write_http_response(
+                &mut stream,
+                "200 OK",
+                "text/html; charset=utf-8",
+                INDEX_HTML.as_bytes(),
+            )
+            .await?;
+        }
+        ("GET", "/api/status") => {
+            let status = get_collection_status(&client, &default_collection).await;
+            let mut payload = serde_json::to_value(&status)?;
+            if let Some(obj) = payload.as_object_mut() {
+                obj.insert(
+                    "default_collection".to_string(),
+                    json!(default_collection),
+                );
+            }
+            write_http_response(
+                &mut stream,
+                "200 OK",
+                "application/json; charset=utf-8",
+                serde_json::to_vec(&payload)?.as_slice(),
+            )
+            .await?;
+        }
+        ("POST", "/api/ask") => {
+            let req: AskRequest = match serde_json::from_slice(&body) {
+                Ok(r) => r,
+                Err(e) => {
+                    let err = serde_json::to_vec(&json!({ "error": format!("JSON invalide: {}", e) }))?;
+                    write_http_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", &err).await?;
+                    return Ok(());
+                }
+            };
+            let question = req.question.trim();
+            if question.is_empty() {
+                let err = serde_json::to_vec(&json!({ "error": "La question ne peut pas être vide." }))?;
+                write_http_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", &err).await?;
+                return Ok(());
+            }
+
+            let role = req.role.as_deref().unwrap_or("mediateur");
+            let collection = req
+                .collection
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&default_collection);
+
+            match query_albert_rag(&client, collection, role, question).await {
+                Ok(res) => {
+                    let json_bytes = serde_json::to_vec(&res)?;
+                    write_http_response(
+                        &mut stream,
+                        "200 OK",
+                        "application/json; charset=utf-8",
+                        &json_bytes,
+                    )
+                    .await?;
+                }
+                Err(e) => {
+                    let err = serde_json::to_vec(&json!({ "error": e.to_string() }))?;
+                    write_http_response(
+                        &mut stream,
+                        "500 Internal Server Error",
+                        "application/json; charset=utf-8",
+                        &err,
+                    )
+                    .await?;
+                }
+            }
+        }
+        _ => {
+            let err = serde_json::to_vec(&json!({ "error": "Route non trouvée" }))?;
+            write_http_response(
+                &mut stream,
+                "404 Not Found",
+                "application/json; charset=utf-8",
+                &err,
+            )
+            .await?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Démarre le serveur HTTP local embarquant l'interface HTML SAPS-ALBERT.
+pub async fn serve_web_ui(
+    client: Client,
+    port: u16,
+    default_collection: String,
+) -> Result<()> {
+    let addr = format!("127.0.0.1:{}", port);
+    let listener = TcpListener::bind(&addr)
+        .await
+        .with_context(|| format!("Impossible d'écouter sur {}", addr))?;
+
+    println!("Interface Web SAPS-ALBERT démarrée :");
+    println!("  -> http://{}", addr);
+    println!("  -> Collection par défaut : '{}'", default_collection);
+    println!("  -> Ctrl+C pour arrêter.");
+
+    loop {
+        let (stream, _) = listener.accept().await?;
+        let client = client.clone();
+        let collection = default_collection.clone();
+        tokio::spawn(async move {
+            if let Err(e) = handle_connection(stream, client, collection).await {
+                eprintln!("[serve] Erreur requête HTTP: {}", e);
+            }
+        });
+    }
+}

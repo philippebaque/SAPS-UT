@@ -1,8 +1,10 @@
 mod albert;
+mod server;
 
 use albert::{
     ask_albert, push_to_albert, save_prompts_json, AlbertDocument, DEFAULT_COLLECTION_NAME,
 };
+use server::serve_web_ui;
 use anyhow::{anyhow, Context, Result};
 use futures::stream::{self, StreamExt};
 use regex::Regex;
@@ -1347,7 +1349,11 @@ USAGE:
   saps_harvester ask --role <elu|mediateur> [--collection <NOM>] "<QUESTION>"
       Interroge Albert (hybrid search -> openweight-rerank -> openweight-large).
 
-VARIABLES D'ENVIRONNEMENT (pour push-albert / ask):
+  saps_harvester serve [--port <PORT>] [--collection <NOM>]
+      Démarre une interface Web HTML locale (défaut: http://127.0.0.1:8080)
+      pour poser des questions et afficher les réponses mises en forme.
+
+VARIABLES D'ENVIRONNEMENT (pour push-albert / ask / serve):
   ALBERT_API_KEY    Jeton Bearer obtenu sur https://ia.numerique.gouv.fr (ProConnect)
   ALBERT_BASE_URL   URL de base (défaut: https://albert.api.etalab.gouv.fr/v1)"#
     );
@@ -1420,6 +1426,34 @@ async fn main() -> Result<()> {
                 return Err(anyhow!("Question manquante. Ex: saps_harvester ask --role elu \"Quels leviers sur la ressource en eau ?\""));
             }
             ask_albert(&client, &collection, &role, &question).await
+        }
+        "serve" => {
+            let mut port: u16 = 8080;
+            let mut collection = DEFAULT_COLLECTION_NAME.to_string();
+            let mut i = 1usize;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--port" => {
+                        i += 1;
+                        let raw = args
+                            .get(i)
+                            .ok_or_else(|| anyhow!("Valeur manquante après --port"))?;
+                        port = raw
+                            .parse::<u16>()
+                            .with_context(|| format!("Port invalide '{}'", raw))?;
+                    }
+                    "--collection" => {
+                        i += 1;
+                        collection = args
+                            .get(i)
+                            .ok_or_else(|| anyhow!("Valeur manquante après --collection"))?
+                            .clone();
+                    }
+                    other => return Err(anyhow!("Option inconnue: {}", other)),
+                }
+                i += 1;
+            }
+            serve_web_ui(client, port, collection).await
         }
         other => Err(anyhow!(
             "Sous-commande inconnue '{}'. Lancez `saps_harvester --help`.",

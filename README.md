@@ -41,11 +41,22 @@ export ALBERT_API_KEY="votre_jeton_bearer_proconnect"
 ./target/release/saps_harvester push-albert --collection "SAPS Toulouse" --replace
 ```
 
-### 3. Interrogation RAG (`ask`)
+### 3. Interrogation RAG en ligne de commande (`ask`) — conservé via `instance_albert.sh`
 
 ```bash
+./instance_albert.sh
+# ou directement :
 ./target/release/saps_harvester ask --role elu "Quelles expertises locales sur la gestion de l'eau ?"
 ./target/release/saps_harvester ask --role mediateur "Quels laboratoires travaillent sur l'IA à l'UT ?"
 ```
+
+### 4. Interface Web HTML (`serve` / `serve_albert.sh`)
+
+```bash
+./serve_albert.sh --port 8080
+# puis ouvrir http://127.0.0.1:8080
+```
+
+L’interface web charge automatiquement la clé `ALBERT_API_KEY` depuis `instance_albert.sh` (s’il est présent) ou depuis l’environnement, propose le sélecteur **Vue Médiateur SAPS / Vue Élu**, des questions types, le rendu Markdown lisible (tableaux, titres, listes, export/impression PDF) et le détail des sources vérifiées utilisées par Albert.
 
 *(Voir [instance_albert.sh.example](instance_albert.sh.example) pour un script prêt à l’emploi ; `instance_albert.sh` est exclu par `.gitignore` afin de protéger `ALBERT_API_KEY`.)*
