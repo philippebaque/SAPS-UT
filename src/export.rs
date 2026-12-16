@@ -379,11 +379,12 @@ pub fn resolve_document_title(payload: &ExportPayload) -> String {
 fn role_filename_suffix(role: &str) -> &'static str {
     match role.trim().to_ascii_lowercase().as_str() {
         "elu" | "élu" => "elu",
+        "mediateur_ut" | "vision_ut" => "mediateur-ut",
         _ => "mediateur",
     }
 }
 
-/// Propose un nom de fichier court et pertinent issu du titre, suffixé par -elu ou -mediateur.
+/// Propose un nom de fichier court et pertinent issu du titre, suffixé par -elu, -mediateur ou -mediateur-ut.
 pub fn suggest_export_filename(payload: &ExportPayload, fmt: ExportFormat) -> String {
     let source = payload
         .title
@@ -415,8 +416,9 @@ enum InlineSpan {
 }
 
 fn role_label(role: &str) -> &'static str {
-    match role.trim() {
+    match role.trim().to_ascii_lowercase().as_str() {
         "elu" | "élu" => "Vue Élu / Décideur",
+        "mediateur_ut" | "vision_ut" => "Médiateur · Vision UT",
         _ => "Vue Médiateur SAPS",
     }
 }
@@ -1845,6 +1847,13 @@ mod tests {
         assert_eq!(
             suggest_export_filename(&make("mediateur", "   ???   ", None), ExportFormat::Pdf),
             "saps-ut-synthese-mediateur.pdf"
+        );
+        assert_eq!(
+            suggest_export_filename(
+                &make("mediateur_ut", "Quelles plateformes et experts UT sur la robotique ?", None),
+                ExportFormat::Pdf
+            ),
+            "saps-ut-plateformes-experts-robotique-mediateur-ut.pdf"
         );
     }
 }

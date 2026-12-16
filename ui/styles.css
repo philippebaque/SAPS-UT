@@ -278,6 +278,7 @@ main {
 }
 .role-tabs {
   display: inline-flex;
+  flex-wrap: wrap;
   background: var(--surface-alt);
   border: 1px solid var(--border);
   border-radius: 8px;

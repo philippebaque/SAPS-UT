@@ -5,3 +5,7 @@ instance_albert.sh
 .env
 .env.*
 .DS_Store
+data_ut/
+output_albert/albert_ut_competences.json
+output_albert/albert_ut_experts_themes.json
+output_albert/ut_experts_identifications.*

@@ -32,6 +32,13 @@ pub const PROMPT_MEDIATEUR: &str = r#"Tu es un assistant stratégique pour les m
 3. Angle d'approche pour la médiation : propose comment solliciter ces équipes ou relier leur expertise à une attente citoyenne ou territoriale.
 4. Repérage des « trous dans la raquette » : signale explicitement les laboratoires ayant une forte production scientifique ou des financements sur le sujet mais aucun projet SAPS recensé (`has_anr_saps: false`), afin de prioriser de nouvelles actions SAPS. N'invente aucun nom absent du contexte."#;
 
+pub const PROMPT_MEDIATEUR_UT: &str = r#"Tu es un conseiller d'expertise scientifique interne pour les médiateurs SAPS et les directions de l'Université de Toulouse (UT) en mode « Médiateur · Vision UT ».
+À partir uniquement des extraits documentaires fournis (fiches de compétences scientifiques DReV de l'UT, vivier des experts volontaires UT issu de l'enquête interne, publications HAL, unités RNSR/scanR et projets ANR SAPS), réponds de manière opérationnelle et structurée en 4 axes :
+1. Compétences et unités UT mobilisables : identifie précisément les unités de recherche UT (code unité, RNSR, Pôle UT exact tel qu'écrit dans la fiche : H-SHS, MST2I, UPEE, BABS, SDM, etc.), leurs équipes / axes / départements et leurs responsables nommés dans les fiches DReV, le statut officiel de validation DReV (`Validée par l'unité` ou `Non validée par l'unité (DReV provisoire)` — ne le confonds jamais avec le niveau de confiance `Élevée`/`Moyenne` des pistes d'experts), ainsi que les Focus TES et plateformes/compétences techniques pertinents.
+2. Chercheurs nommés et vivier d'experts volontaires UT : distingue clairement (a) les chercheurs nominativement identifiés (Responsables d'équipes DReV et chercheurs HAL avec IdHAL/RNSR) et (b) les profils d'experts volontaires anonymisés de l'enquête interne UT (`UT-EXP-xxx` avec leur niveau d'engagement, leur statut et leurs thématiques exactes) accompagnés des pistes nominatives à confirmer lorsqu'elles figurent dans les sources.
+3. Solutions d'expertise et de valorisation UT : propose des pistes concrètes de collaboration, prestation/partenariat ou médiation scientifique SAPS appuyées strictement sur les équipes, compétences techniques et plateformes citées dans les sources. N'invente jamais de budget, tarif chiffré (k€), quota ni durée forfaitaire absent des sources.
+4. Angles morts et vigilance : signale les complémentarités inter-pôles UT et les unités pertinentes sans action SAPS recensée (`has_anr_saps: false`). Règle absolue : ne fusionne jamais un profil `UT-EXP-xxx` avec un chercheur nommé comme s'il s'agissait d'une identification certaine, et n'invente aucun nom, code `UT-EXP-xxx`, pôle ni acronyme absent du contexte."#;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AlbertDocument {
     pub id: String,
@@ -57,7 +64,8 @@ pub fn save_prompts_json(output_dir: &Path) -> Result<()> {
         }),
         prompts: json!({
             "elu": PROMPT_ELU,
-            "mediateur": PROMPT_MEDIATEUR
+            "mediateur": PROMPT_MEDIATEUR,
+            "mediateur_ut": PROMPT_MEDIATEUR_UT
         }),
     };
     fs::write(
@@ -461,6 +469,8 @@ pub async fn push_to_albert_with_auth(
         ("Chercheurs et Experts Toulouse (HAL)", "albert_chercheurs.json"),
         ("Projets ANR SAPS Toulouse", "albert_projets_saps.json"),
         ("Délibérations Toulouse Métropole", "albert_territorial_toulouse.json"),
+        ("Fiches compétences scientifiques UT (DReV)", "albert_ut_competences.json"),
+        ("Experts volontaires UT & thématiques (Enquête UT)", "albert_ut_experts_themes.json"),
     ];
 
     for (doc_title, filename) in corpora {
@@ -651,12 +661,14 @@ pub async fn query_albert_rag_with_auth(
             )
         })?;
 
+    let is_ut_vision = matches!(role, "mediateur_ut" | "vision_ut");
     let system_prompt = match role {
         "elu" | "élu" => PROMPT_ELU,
         "mediateur" | "médiateur" | "saps" => PROMPT_MEDIATEUR,
+        "mediateur_ut" | "vision_ut" => PROMPT_MEDIATEUR_UT,
         _ => {
             return Err(anyhow!(
-                "Rôle inconnu '{}'. Valeurs attendues : 'elu' ou 'mediateur'.",
+                "Rôle inconnu '{}'. Valeurs attendues : 'elu', 'mediateur' ou 'mediateur_ut'.",
                 role
             ))
         }
@@ -682,6 +694,76 @@ pub async fn query_albert_rag_with_auth(
         }
     }
 
+    if is_ut_vision {
+        let mut seen: std::collections::HashSet<String> = candidates
+            .iter()
+            .map(|(c, _)| c.chars().take(180).collect())
+            .collect();
+        let ut_drev_query = format!(
+            "{} Mots-clés FR Mots-clés EN Sous-panels HCERES Directoire Pôle UT Statut validation Focus TES",
+            question
+        );
+        if let Ok(extra_drev) = search_collection(
+            client,
+            &base_url,
+            &api_key,
+            collection_id,
+            &ut_drev_query,
+            "hybrid",
+        )
+        .await
+        {
+            for item in extra_drev {
+                let sig: String = item.0.chars().take(180).collect();
+                if seen.insert(sig) {
+                    candidates.push(item);
+                }
+            }
+        }
+        let drev_semantic_query = format!(
+            "{} Compétences scientifiques Focus Transition Écologique et Sociétale Plateformes Directoire Pôle UT",
+            question
+        );
+        if let Ok(extra_drev_sem) = search_collection(
+            client,
+            &base_url,
+            &api_key,
+            collection_id,
+            &drev_semantic_query,
+            "semantic",
+        )
+        .await
+        {
+            for item in extra_drev_sem {
+                let sig: String = item.0.chars().take(180).collect();
+                if seen.insert(sig) {
+                    candidates.push(item);
+                }
+            }
+        }
+        let ut_expert_query = format!(
+            "{} expert volontaire UT enquête interne UT-EXP statut chercheur",
+            question
+        );
+        if let Ok(extra_exp) = search_collection(
+            client,
+            &base_url,
+            &api_key,
+            collection_id,
+            &ut_expert_query,
+            "hybrid",
+        )
+        .await
+        {
+            for item in extra_exp {
+                let sig: String = item.0.chars().take(180).collect();
+                if seen.insert(sig) {
+                    candidates.push(item);
+                }
+            }
+        }
+    }
+
     if candidates.is_empty() {
         return Ok(AlbertRagResult {
             collection_id,
@@ -697,6 +779,7 @@ pub async fn query_albert_rag_with_auth(
         });
     }
 
+    let top_n = 10usize;
     let docs_for_rerank: Vec<String> = candidates.iter().map(|(c, _)| c.clone()).collect();
     let rerank_res = client
         .post(format!("{}/rerank", base_url))
@@ -705,12 +788,12 @@ pub async fn query_albert_rag_with_auth(
             "query": question,
             "documents": docs_for_rerank,
             "model": "openweight-rerank",
-            "top_n": 10
+            "top_n": top_n
         }))
         .send()
         .await;
 
-    let selected: Vec<(String, Value)> = match rerank_res {
+    let mut selected: Vec<(String, Value)> = match rerank_res {
         Ok(r) if r.status().is_success() => {
             let rr: Value = r.json().await.unwrap_or(json!({}));
             let indices: Vec<usize> = rr["results"]
@@ -722,7 +805,7 @@ pub async fn query_albert_rag_with_auth(
                 })
                 .unwrap_or_default();
             if indices.is_empty() {
-                candidates.into_iter().take(10).collect()
+                candidates.iter().take(top_n).cloned().collect()
             } else {
                 indices
                     .into_iter()
@@ -730,19 +813,80 @@ pub async fn query_albert_rag_with_auth(
                     .collect()
             }
         }
-        _ => candidates.into_iter().take(10).collect(),
+        _ => candidates.iter().take(top_n).cloned().collect(),
     };
+
+    if is_ut_vision {
+        let is_drev = |(_, meta): &(String, Value)| -> bool {
+            meta.get("entity_type").and_then(|v| v.as_str()) == Some("ut_fiche_competence")
+        };
+        let is_expert = |(_, meta): &(String, Value)| -> bool {
+            meta.get("entity_type").and_then(|v| v.as_str()) == Some("ut_expert_enquete")
+        };
+        let is_other = |item: &(String, Value)| -> bool { !is_drev(item) && !is_expert(item) };
+
+        let mut balanced: Vec<(String, Value)> = Vec::with_capacity(top_n);
+        let mut chosen_sigs: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+        // Quotas équilibrés : 4 fiches DReV max/prioritaires, 3 experts UT, 3 chercheurs/labos/SAPS
+        let push_quota = |out: &mut Vec<(String, Value)>,
+                          sigs: &mut std::collections::HashSet<String>,
+                          pool: &[&(String, Value)],
+                          target: usize| {
+            let mut added = 0usize;
+            for item in pool {
+                if added >= target || out.len() >= top_n {
+                    break;
+                }
+                let sig: String = item.0.chars().take(180).collect();
+                if sigs.insert(sig) {
+                    out.push((*item).clone());
+                    added += 1;
+                }
+            }
+        };
+
+        let mut merged_pool: Vec<&(String, Value)> = Vec::new();
+        for item in &selected {
+            merged_pool.push(item);
+        }
+        for item in &candidates {
+            merged_pool.push(item);
+        }
+
+        let drev_pool: Vec<&(String, Value)> = merged_pool.iter().copied().filter(|x| is_drev(x)).collect();
+        let expert_pool: Vec<&(String, Value)> = merged_pool.iter().copied().filter(|x| is_expert(x)).collect();
+        let other_pool: Vec<&(String, Value)> = merged_pool.iter().copied().filter(|x| is_other(x)).collect();
+
+        push_quota(&mut balanced, &mut chosen_sigs, &drev_pool, 4);
+        push_quota(&mut balanced, &mut chosen_sigs, &expert_pool, 3);
+        push_quota(&mut balanced, &mut chosen_sigs, &other_pool, 3);
+        // Compléter jusqu'à top_n selon l'ordre reranké initial puis candidats
+        push_quota(&mut balanced, &mut chosen_sigs, &merged_pool, top_n);
+
+        if !balanced.is_empty() {
+            selected = balanced;
+        }
+    }
 
     let context_block = selected
         .iter()
         .enumerate()
-        .map(|(idx, (content, meta))| format!("[Source {} | {}]\n{}", idx + 1, meta, content))
+        .map(|(idx, (content, meta))| {
+            format!(
+                "[Source {} | {}]\n{}",
+                idx + 1,
+                meta,
+                truncate_chars(content, 2000)
+            )
+        })
         .collect::<Vec<_>>()
         .join("\n\n");
 
     let chat_resp: Value = client
         .post(format!("{}/chat/completions", base_url))
         .bearer_auth(&api_key)
+        .timeout(Duration::from_secs(90))
         .json(&json!({
             "model": "openweight-large",
             "temperature": 0.2,
@@ -803,7 +947,7 @@ pub async fn generate_smart_title_with_auth(
         let resp = client
             .post(format!("{}/chat/completions", base_url))
             .bearer_auth(api_key)
-            .timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(18))
             .json(&json!({
                 "model": "openweight-medium",
                 "temperature": 0.1,

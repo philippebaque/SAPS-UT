@@ -1,0 +1,1700 @@
+use crate::albert::AlbertDocument;
+use anyhow::{anyhow, Context, Result};
+use futures::stream::{self, StreamExt};
+use reqwest::Client;
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+use tokio::sync::Semaphore;
+use zip::ZipArchive;
+
+const HAL_API_URL: &str = "https://api.archives-ouvertes.fr/search/";
+
+#[derive(Debug, Clone, Serialize)]
+pub struct UtImportSummary {
+    pub data_dir: String,
+    pub output_dir: String,
+    pub pdf_units: usize,
+    pub competence_docs: usize,
+    pub survey_rows: usize,
+    pub active_experts: usize,
+    pub hal_verified: bool,
+    pub report_md_path: String,
+    pub report_csv_path: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DrevSubstructure {
+    pub code: String,
+    pub kind: String,
+    pub name_fr: String,
+    pub url: String,
+    pub responsables: Vec<String>,
+    pub text_fr: String,
+    pub keywords_fr: Vec<String>,
+    pub keywords_en: Vec<String>,
+    pub hceres_panels: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct DrevUnit {
+    pub directoire: String,
+    pub acronym: String,
+    pub full_name: String,
+    pub rnsr: String,
+    pub labellisation: String,
+    pub pole_ut: String,
+    pub direction: String,
+    pub localisation: String,
+    pub url: String,
+    pub validated: bool,
+    pub presentation_fr: String,
+    pub focus_tes: String,
+    pub tech_skills: Vec<String>,
+    pub substructures: Vec<DrevSubstructure>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct SurveyExpertRow {
+    pub row_number: usize,
+    pub consent: String,
+    pub available_for_expertise: bool,
+    pub follow_only: bool,
+    pub themes: String,
+    pub statut: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct CandidateResearcher {
+    pub name: String,
+    pub id_hal: String,
+    pub lab: String,
+    pub rnsr: String,
+    pub confidence: String,
+    pub score: f64,
+    pub evidence: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct ExpertIdentificationProposal {
+    pub row_number: usize,
+    pub respondent_id: String,
+    pub consent: String,
+    pub statut: String,
+    pub themes: String,
+    pub matched_ut_labs: Vec<String>,
+    pub matched_ut_teams: Vec<String>,
+    pub candidate_researchers: Vec<CandidateResearcher>,
+}
+
+fn fold_char_ascii(ch: char) -> Option<&'static str> {
+    match ch {
+        'à' | 'á' | 'â' | 'ã' | 'ä' | 'å' | 'À' | 'Á' | 'Â' | 'Ã' | 'Ä' | 'Å' => Some("a"),
+        'ç' | 'Ç' => Some("c"),
+        'è' | 'é' | 'ê' | 'ë' | 'È' | 'É' | 'Ê' | 'Ë' => Some("e"),
+        'ì' | 'í' | 'î' | 'ï' | 'Ì' | 'Í' | 'Î' | 'Ï' => Some("i"),
+        'ñ' | 'Ñ' => Some("n"),
+        'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' => Some("o"),
+        'ù' | 'ú' | 'û' | 'ü' | 'Ù' | 'Ú' | 'Û' | 'Ü' => Some("u"),
+        'ý' | 'ÿ' | 'Ý' | 'Ÿ' => Some("y"),
+        'œ' | 'Œ' => Some("oe"),
+        'æ' | 'Æ' => Some("ae"),
+        _ => None,
+    }
+}
+
+fn tokenize_ascii(text: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut cur = String::new();
+    for ch in text.chars() {
+        if let Some(f) = fold_char_ascii(ch) {
+            cur.push_str(f);
+        } else if ch.is_ascii_alphanumeric() {
+            cur.push(ch.to_ascii_lowercase());
+        } else if !cur.is_empty() {
+            if cur.len() >= 3 {
+                tokens.push(std::mem::take(&mut cur));
+            } else {
+                cur.clear();
+            }
+        }
+    }
+    if cur.len() >= 3 {
+        tokens.push(cur);
+    }
+    tokens
+}
+
+fn is_matching_stopword(tok: &str) -> bool {
+    matches!(
+        tok,
+        "les" | "des" | "une" | "dans" | "pour" | "avec" | "sur" | "par" | "aux" | "est" | "sont"
+            | "qui" | "que" | "etre" | "avoir" | "plus" | "tout" | "tous" | "toute" | "toutes"
+            | "leurs" | "leur" | "mes" | "mon" | "notre" | "nos" | "votre" | "vos" | "cette"
+            | "ces" | "comme" | "afin" | "entre" | "aussi" | "notamment" | "travaux" | "travaille"
+            | "travaillent" | "recherches" | "recherche" | "expertise" | "expertises" | "expert"
+            | "domaines" | "domaine" | "thematiques" | "thematique" | "enjeux" | "questions"
+            | "question" | "approche" | "approches" | "analyse" | "analyses" | "etude" | "etudes"
+            | "mise" | "base" | "projet" | "projets" | "acteur" | "acteurs" | "publics"
+            | "publique" | "public" | "locales" | "local" | "fonctions" | "fonction" | "contre"
+            | "lutte" | "associes" | "associe" | "associee" | "sciences" | "science" | "activites"
+            | "activite" | "contexte" | "donnees" | "donnee" | "developpement" | "outils"
+            | "outil" | "gestion" | "systemes" | "systeme" | "processus" | "effets" | "effet"
+            | "impacts" | "impact" | "cadre" | "lien" | "interface" | "moyen" | "moyens"
+            | "chercheur" | "chercheure" | "enseignant" | "ingenieur" | "autre" | "toulouse"
+            | "toulousain" | "toulousains" | "universite" | "laboratoire" | "laboratoires"
+            | "unite" | "unites" | "equipe" | "equipes" | "axes" | "axe" | "dispositif"
+            | "societe" | "secteur" | "modes" | "mode" | "dimensions" | "forme" | "formes"
+            | "prise" | "decision" | "particulier" | "largement" | "egalement" | "situation"
+            | "concerne" | "concernant" | "permis" | "permettre" | "volonte" | "portant"
+            | "the" | "and" | "for" | "with" | "from" | "study" | "analysis" | "research"
+            | "based" | "using" | "new" | "high" | "role"
+    )
+}
+
+fn extract_keywords(text: &str) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for tok in tokenize_ascii(text) {
+        if !is_matching_stopword(&tok) && seen.insert(tok.clone()) {
+            out.push(tok);
+        }
+    }
+    out
+}
+
+fn decode_xml_entities(raw: &str) -> String {
+    let mut s = raw
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&#10;", "\n")
+        .replace("&#13;", "");
+
+    // Décode &#xHHHH; / &#DDDD; basiques
+    while let Some(pos) = s.find("&#") {
+        let rest = &s[pos + 2..];
+        let Some(end) = rest.find(';') else {
+            break;
+        };
+        let code = &rest[..end];
+        let parsed = if let Some(hex) = code.strip_prefix('x').or_else(|| code.strip_prefix('X')) {
+            u32::from_str_radix(hex, 16).ok()
+        } else {
+            code.parse::<u32>().ok()
+        };
+        if let Some(ch) = parsed.and_then(char::from_u32) {
+            let mut next = String::with_capacity(s.len());
+            next.push_str(&s[..pos]);
+            next.push(ch);
+            next.push_str(&s[pos + 2 + end + 1..]);
+            s = next;
+        } else {
+            break;
+        }
+    }
+    s
+}
+
+fn strip_xml_tags(xml_fragment: &str) -> String {
+    let mut out = String::new();
+    let mut in_tag = false;
+    for ch in xml_fragment.chars() {
+        match ch {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            c if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    decode_xml_entities(&out)
+}
+
+fn extract_attr(attrs: &str, name: &str) -> Option<String> {
+    let dq = format!("{}=\"", name);
+    if let Some(start) = attrs.find(&dq) {
+        let rest = &attrs[start + dq.len()..];
+        if let Some(end) = rest.find('"') {
+            return Some(rest[..end].to_string());
+        }
+    }
+    let sq = format!("{}='", name);
+    if let Some(start) = attrs.find(&sq) {
+        let rest = &attrs[start + sq.len()..];
+        if let Some(end) = rest.find('\'') {
+            return Some(rest[..end].to_string());
+        }
+    }
+    None
+}
+
+fn parse_shared_strings_xml(xml: &str) -> Vec<String> {
+    let mut strings = Vec::new();
+    let mut pos = 0usize;
+    while let Some(rel_start) = xml[pos..].find("<si") {
+        let si_start = pos + rel_start;
+        let Some(tag_end_rel) = xml[si_start..].find('>') else {
+            break;
+        };
+        let content_start = si_start + tag_end_rel + 1;
+        let Some(close_rel) = xml[content_start..].find("</si>") else {
+            break;
+        };
+        let fragment = &xml[content_start..content_start + close_rel];
+        strings.push(strip_xml_tags(fragment));
+        pos = content_start + close_rel + 5;
+    }
+    strings
+}
+
+/// Parse un fichier Excel (.xlsx) en Rust pur via `zip` (colonnes A, B, C strictement indexées par lettre).
+pub fn parse_xlsx_survey(path: &Path) -> Result<Vec<SurveyExpertRow>> {
+    let file = fs::File::open(path)
+        .with_context(|| format!("Impossible d'ouvrir le fichier Excel {}", path.display()))?;
+    let mut archive = ZipArchive::new(file)?;
+
+    let shared_strings = if let Ok(mut f) = archive.by_name("xl/sharedStrings.xml") {
+        let mut buf = String::new();
+        f.read_to_string(&mut buf)?;
+        parse_shared_strings_xml(&buf)
+    } else {
+        Vec::new()
+    };
+
+    let sheet_name = archive
+        .file_names()
+        .filter_map(|res| res.ok())
+        .find(|n| n.starts_with("xl/worksheets/sheet") && n.ends_with(".xml"))
+        .map(|s| s.into_owned())
+        .ok_or_else(|| anyhow!("Aucune feuille XML trouvée dans {}", path.display()))?;
+
+    let mut sheet_xml = String::new();
+    archive.by_name(&sheet_name)?.read_to_string(&mut sheet_xml)?;
+
+    let mut rows_out = Vec::new();
+    let mut pos = 0usize;
+    while let Some(rel_r) = sheet_xml[pos..].find("<row ") {
+        let r_start = pos + rel_r;
+        let Some(r_tag_end_rel) = sheet_xml[r_start..].find('>') else {
+            break;
+        };
+        let r_attrs = &sheet_xml[r_start + 5..r_start + r_tag_end_rel];
+        let row_num = extract_attr(r_attrs, "r")
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(0);
+        let r_body_start = r_start + r_tag_end_rel + 1;
+        let Some(r_close_rel) = sheet_xml[r_body_start..].find("</row>") else {
+            break;
+        };
+        let r_body = &sheet_xml[r_body_start..r_body_start + r_close_rel];
+        pos = r_body_start + r_close_rel + 6;
+
+        if row_num <= 1 {
+            continue;
+        }
+
+        let mut cols: HashMap<String, String> = HashMap::new();
+        let mut cpos = 0usize;
+        while let Some(rel_c) = r_body[cpos..].find("<c ") {
+            let c_start = cpos + rel_c;
+            let Some(c_tag_end_rel) = r_body[c_start..].find('>') else {
+                break;
+            };
+            let self_closing = r_body[c_start..c_start + c_tag_end_rel].ends_with('/');
+            let c_attrs = &r_body[c_start + 3..c_start + c_tag_end_rel];
+            let col_ref = extract_attr(c_attrs, "r").unwrap_or_default();
+            let col_letters: String = col_ref.chars().take_while(|c| c.is_ascii_alphabetic()).collect();
+            let cell_type = extract_attr(c_attrs, "t").unwrap_or_default();
+
+            if self_closing {
+                cpos = c_start + c_tag_end_rel + 1;
+                continue;
+            }
+            let c_body_start = c_start + c_tag_end_rel + 1;
+            let Some(c_close_rel) = r_body[c_body_start..].find("</c>") else {
+                break;
+            };
+            let c_body = &r_body[c_body_start..c_body_start + c_close_rel];
+            cpos = c_body_start + c_close_rel + 4;
+
+            let val = if cell_type == "inlineStr" {
+                strip_xml_tags(c_body)
+            } else if let (Some(vs), Some(ve)) = (c_body.find("<v>"), c_body.find("</v>")) {
+                let raw_v = decode_xml_entities(&c_body[vs + 3..ve]);
+                if cell_type == "s" {
+                    raw_v
+                        .trim()
+                        .parse::<usize>()
+                        .ok()
+                        .and_then(|idx| shared_strings.get(idx))
+                        .cloned()
+                        .unwrap_or_default()
+                } else {
+                    raw_v
+                }
+            } else {
+                String::new()
+            };
+
+            if !col_letters.is_empty() {
+                cols.insert(col_letters, val.trim().to_string());
+            }
+        }
+
+        let consent = cols.remove("A").unwrap_or_default();
+        let themes = cols.remove("B").unwrap_or_default();
+        let statut = cols.remove("C").unwrap_or_default();
+
+        if consent.is_empty() && themes.is_empty() && statut.is_empty() {
+            continue;
+        }
+
+        let lower_consent = consent.to_lowercase();
+        let available_for_expertise = lower_consent.contains("en tant qu") && lower_consent.contains("expert");
+        let follow_only = lower_consent.contains("seulement pour suivre");
+
+        rows_out.push(SurveyExpertRow {
+            row_number: row_num,
+            consent,
+            available_for_expertise,
+            follow_only,
+            themes,
+            statut,
+        });
+    }
+
+    Ok(rows_out)
+}
+
+fn find_pdftotext_binary() -> Option<&'static str> {
+    for bin in [
+        "/opt/homebrew/bin/pdftotext",
+        "/usr/local/bin/pdftotext",
+        "/usr/bin/pdftotext",
+        "pdftotext",
+    ] {
+        if Command::new(bin).arg("-v").output().is_ok() {
+            return Some(bin);
+        }
+    }
+    None
+}
+
+fn extract_pdf_layout_text(path: &Path, pdftotext_bin: &str) -> Result<String> {
+    let out = Command::new(pdftotext_bin)
+        .args(["-layout", &path.to_string_lossy(), "-"])
+        .output()
+        .with_context(|| format!("Échec exécution pdftotext sur {}", path.display()))?;
+    if !out.status.success() {
+        return Err(anyhow!(
+            "pdftotext a échoué sur {} : {}",
+            path.display(),
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn looks_like_resp_fragment(s: &str) -> bool {
+    let t = s.trim();
+    if t.is_empty() {
+        return false;
+    }
+    // Accepte les morceaux contenant au moins un nom en MAJUSCULES (>=2 lettres) ou un prénom capitalisé
+    t.split(|c: char| c.is_whitespace() || c == ';')
+        .filter(|w| !w.is_empty())
+        .any(|w| {
+            let alpha_upper = w.chars().filter(|c| c.is_uppercase()).count();
+            let alpha_total = w.chars().filter(|c| c.is_alphabetic()).count();
+            alpha_total >= 2 && (alpha_upper >= 2 || w.chars().next().is_some_and(|c| c.is_uppercase()))
+        })
+}
+
+fn looks_like_person_name(s: &str) -> bool {
+    let t = s.trim();
+    if t.len() < 4 {
+        return false;
+    }
+    let words: Vec<&str> = t.split_whitespace().collect();
+    if words.len() < 2 {
+        return false;
+    }
+    if !t.chars().next().is_some_and(|c| c.is_uppercase()) {
+        return false;
+    }
+    let has_upper_surname = words.iter().any(|w| {
+        let letters: Vec<char> = w.chars().filter(|c| c.is_alphabetic()).collect();
+        letters.len() >= 2 && letters.iter().all(|c| c.is_uppercase())
+    });
+    let lower = t.to_ascii_lowercase();
+    let bad_english = [" and ", " of ", " for ", " in ", "laboratory", "evolution", "dynamics", "atmosphere", "environments", "climate", "systems", "structure", "oceanography", "research"];
+    has_upper_surname && !bad_english.iter().any(|b| lower.contains(b))
+}
+
+fn slice_chars(line: &str, start_col: usize, end_col: Option<usize>) -> String {
+    let chars: Vec<char> = line.chars().collect();
+    if start_col >= chars.len() {
+        return String::new();
+    }
+    let end = end_col.unwrap_or(chars.len()).min(chars.len());
+    chars[start_col..end].iter().collect::<String>().trim().to_string()
+}
+
+fn parse_drev_pdf(path: &Path, pdftotext_bin: &str) -> Result<DrevUnit> {
+    let fname = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("UNKNOWN.pdf");
+    let parts: Vec<&str> = fname.split('_').collect();
+    let directoire = parts.first().copied().unwrap_or("").to_string();
+    let acronym_from_file = parts.get(1).copied().unwrap_or("").to_string();
+    let upper_name = fname.to_ascii_uppercase();
+    let validated = upper_name.contains("VALIDEES")
+        && !upper_name.contains("NON-VALIDEES")
+        && !upper_name.contains("NON-VALIDEE");
+
+    let text = extract_pdf_layout_text(path, pdftotext_bin)?;
+    let pages: Vec<&str> = text.split('\x0c').filter(|p| !p.trim().is_empty()).collect();
+
+    let mut rnsr = String::new();
+    let mut labellisation = String::new();
+    let mut pole_ut = String::new();
+    let mut direction = String::new();
+    let mut localisation = String::new();
+    let mut url = String::new();
+    let mut full_name_lines: Vec<String> = Vec::new();
+    let mut presentation_lines: Vec<String> = Vec::new();
+    let mut focus_tes_lines: Vec<String> = Vec::new();
+    let mut tech_skills: Vec<String> = Vec::new();
+
+    // Sous-structures (tableau Page 1/2) et fiches compétences scientifiques par code
+    let mut table_subs: Vec<(String, String, Vec<String>)> = Vec::new();
+    let mut comp_map: HashMap<String, DrevSubstructure> = HashMap::new();
+    let mut comp_order: Vec<String> = Vec::new();
+
+    for (pg_idx, page) in pages.iter().enumerate() {
+        let lines: Vec<&str> = page.lines().collect();
+        let trimmed_nonempty: Vec<&str> = lines.iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect();
+        let first_line = trimmed_nonempty.first().copied().unwrap_or("");
+
+        // 1. Fiche structure & tableau des sous-structures (pages 1..2)
+        if pg_idx == 0 || first_line == "Axes" || first_line == "Equipes" || first_line == "Groupes" || first_line == "Pôles" || first_line == "Départements" || first_line == "Thématiques" {
+            let mut in_pres = false;
+            let mut in_table = false;
+            let mut col_nom_fr = 0usize;
+            let mut col_nom_en = 0usize;
+            let mut col_resp = 0usize;
+
+            for (li, raw_line) in lines.iter().enumerate() {
+                let lt = raw_line.trim();
+                if pg_idx == 0 && li >= 1 && li <= 5 {
+                    if let Some(pos_lab) = raw_line.find("Labellisation") {
+                        let left = raw_line[..pos_lab].trim();
+                        if !left.is_empty() && left != acronym_from_file {
+                            full_name_lines.push(left.to_string());
+                        }
+                        let rest = raw_line[pos_lab + "Labellisation".len()..].trim();
+                        if let Some(d_pos) = rest.find("Directoire") {
+                            labellisation = rest[..d_pos].trim().to_string();
+                        }
+                    } else if let Some(pos_rnsr) = raw_line.find("Identifiant RNSR") {
+                        let left = raw_line[..pos_rnsr].trim();
+                        if !left.is_empty() && left != acronym_from_file {
+                            full_name_lines.push(left.to_string());
+                        }
+                        let after = raw_line[pos_rnsr + "Identifiant RNSR".len()..].trim();
+                        rnsr = after.split_whitespace().next().unwrap_or("").to_string();
+                        if let Some(p_pos) = raw_line.find("Pôle UT") {
+                            pole_ut = raw_line[p_pos + "Pôle UT".len()..].trim().to_string();
+                        }
+                    } else if let Some(pos_dir) = raw_line.find("Direction") {
+                        let left = raw_line[..pos_dir].trim();
+                        if !left.is_empty() && !left.starts_with("Research") && left != acronym_from_file {
+                            full_name_lines.push(left.to_string());
+                        }
+                        direction = raw_line[pos_dir + "Direction".len()..].trim().to_string();
+                    }
+                }
+                if localisation.is_empty() {
+                    if let Some(pos) = raw_line.find("Localisation") {
+                        localisation = raw_line[pos + "Localisation".len()..].trim().to_string();
+                    }
+                }
+                if url.is_empty() {
+                    if let Some(pos) = raw_line.find("URL:") {
+                        url = raw_line[pos + 4..].trim().trim_matches('#').to_string();
+                    }
+                }
+
+                if lt.starts_with("Texte de présentation de la structure (Fr)") {
+                    in_pres = true;
+                    in_table = false;
+                    continue;
+                }
+                if lt.starts_with("Texte de présentation de la structure (En)") || lt.starts_with("Remarques") {
+                    in_pres = false;
+                }
+                if in_pres && !lt.is_empty() && !lt.starts_with("DReV") {
+                    presentation_lines.push(lt.to_string());
+                }
+
+                if raw_line.contains("Acronyme") && raw_line.contains("Nom en français") {
+                    in_table = true;
+                    in_pres = false;
+                    col_nom_fr = raw_line.find("Nom en français").map(|b| raw_line[..b].chars().count()).unwrap_or(20);
+                    col_nom_en = raw_line.find("Nom en anglais").map(|b| raw_line[..b].chars().count()).unwrap_or(60);
+                    col_resp = raw_line.find("Responsable").map(|b| raw_line[..b].chars().count()).unwrap_or(95);
+                    continue;
+                }
+                if in_table {
+                    if lt.starts_with("Remarques") || lt.starts_with("DReV") {
+                        in_table = false;
+                        continue;
+                    }
+                    if lt.is_empty() {
+                        continue;
+                    }
+                    let c_acr = slice_chars(raw_line, 0, Some(col_nom_fr.saturating_sub(2)));
+                    let mut resp_start = col_resp.saturating_sub(2);
+                    let chars: Vec<char> = raw_line.chars().collect();
+                    if chars.len() > col_nom_en + 8 && col_resp > 4 {
+                        // La colonne "Responsable(s)" est parfois centrée: reculer jusqu'à un séparateur d'au moins 3 espaces
+                        let search_from = col_resp.saturating_sub(14).max(col_nom_en + 6);
+                        let end_probe = chars.len().min(col_resp + 8);
+                        if search_from < end_probe {
+                            let slice_probe: String = chars[search_from..end_probe].iter().collect();
+                            if let Some(gap_pos) = slice_probe.find("   ") {
+                                let after_gap = slice_probe[gap_pos..].trim_start_matches(' ');
+                                let offset = slice_probe.chars().count() - after_gap.chars().count();
+                                resp_start = search_from + offset;
+                            }
+                        }
+                    }
+                    let c_nom = slice_chars(raw_line, col_nom_fr.saturating_sub(2), Some(col_nom_en.saturating_sub(2)));
+                    let raw_c_resp = slice_chars(raw_line, resp_start, None);
+                    let c_resp = if looks_like_resp_fragment(&raw_c_resp) {
+                        raw_c_resp
+                    } else {
+                        String::new()
+                    };
+                    if !c_acr.is_empty() {
+                        let resps = c_resp
+                            .split(';')
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                            .collect();
+                        table_subs.push((c_acr, c_nom, resps));
+                    } else if let Some(last) = table_subs.last_mut() {
+                        if !c_nom.is_empty() {
+                            if !last.1.is_empty() {
+                                last.1.push(' ');
+                            }
+                            last.1.push_str(&c_nom);
+                        }
+                        if !c_resp.is_empty() {
+                            for part in c_resp.split(';') {
+                                let p = part.trim();
+                                if p.is_empty() {
+                                    continue;
+                                }
+                                if last.2.last().map_or(false, |prev| !prev.contains(' ') || prev.ends_with('-')) {
+                                    if let Some(prev) = last.2.last_mut() {
+                                        if !prev.ends_with('-') {
+                                            prev.push(' ');
+                                        }
+                                        prev.push_str(p);
+                                    }
+                                } else {
+                                    last.2.push(p.to_string());
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+
+        // 2. Focus Schéma directeur Transition Écologique et Sociétale (TES)
+        if page.contains("Focus Schéma directeur de la Transition Ecologique") {
+            for lt in &trimmed_nonempty {
+                if !lt.starts_with("DReV") && !lt.starts_with("1- Objectif") {
+                    focus_tes_lines.push(lt.to_string());
+                }
+            }
+            continue;
+        }
+
+        // 3. Fiche compétences techniques
+        if page.contains("Fiche compétences techniques") || (!page.contains("Sous-structuration:") && (page.contains("Plateau (le cas échéant)") || page.contains("Intitulé court"))) {
+            let mut snippet = Vec::new();
+            for lt in &trimmed_nonempty {
+                if lt.starts_with("DReV") || lt.starts_with("Remarques") || *lt == acronym_from_file || *lt == "Fiche compétences techniques" {
+                    continue;
+                }
+                snippet.push(lt.to_string());
+                if snippet.len() >= 10 {
+                    break;
+                }
+            }
+            if !snippet.is_empty() {
+                tech_skills.push(snippet.join(" | "));
+            }
+            continue;
+        }
+
+        // 4. Pages Sous-structuration (compétences scientifiques)
+        if let Some(sub_line) = trimmed_nonempty.iter().find(|l| l.contains("Sous-structuration:")) {
+            let mut sub_kind = String::new();
+            let mut sub_code = String::new();
+            if let Some(idx) = sub_line.find("Sous-structuration:") {
+                let after = sub_line[idx + "Sous-structuration:".len()..].trim();
+                let mut chunks: Vec<&str> = after
+                    .split("  ")
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if chunks.len() >= 2 {
+                    sub_code = chunks.pop().unwrap_or("").to_string();
+                    sub_kind = chunks.join(" ");
+                } else {
+                    sub_code = after.to_string();
+                }
+            }
+            if sub_code.is_empty() {
+                continue;
+            }
+            if !comp_map.contains_key(&sub_code) {
+                comp_order.push(sub_code.clone());
+                comp_map.insert(
+                    sub_code.clone(),
+                    DrevSubstructure {
+                        code: sub_code.clone(),
+                        kind: sub_kind,
+                        name_fr: sub_code.clone(),
+                        url: String::new(),
+                        responsables: Vec::new(),
+                        text_fr: String::new(),
+                        keywords_fr: Vec::new(),
+                        keywords_en: Vec::new(),
+                        hceres_panels: Vec::new(),
+                    },
+                );
+            }
+            let entry = comp_map.get_mut(&sub_code).expect("just inserted");
+
+            let mut in_kw_text = false;
+            let mut col_text_en = 78usize;
+            let mut in_kw_table = false;
+            let mut col_kw_en = 42usize;
+            let mut col_panel = 78usize;
+
+            for raw_line in &lines {
+                let lt = raw_line.trim();
+                if lt.starts_with("Nom de la sous-structure (Fr):") {
+                    let val = lt.trim_start_matches("Nom de la sous-structure (Fr):").trim();
+                    if !val.is_empty() {
+                        entry.name_fr = val.to_string();
+                    }
+                    continue;
+                }
+                if lt.starts_with("URL (page de la sous-structure / Fr):") {
+                    let val = lt.trim_start_matches("URL (page de la sous-structure / Fr):").trim();
+                    if !val.is_empty() {
+                        entry.url = val.to_string();
+                    }
+                    continue;
+                }
+                if raw_line.contains("Texte à mots-clés (Fr)") {
+                    in_kw_text = true;
+                    in_kw_table = false;
+                    if let Some(pos) = raw_line.find("Texte à mots-clés (En)") {
+                        col_text_en = raw_line[..pos].chars().count();
+                    }
+                    continue;
+                }
+                if raw_line.contains("Mot-clé (Fr)") && raw_line.contains("Mot-clé (En)") {
+                    in_kw_text = false;
+                    in_kw_table = true;
+                    col_kw_en = raw_line.find("Mot-clé (En)").map(|b| raw_line[..b].chars().count()).unwrap_or(42);
+                    col_panel = raw_line.find("Sous-panel HCERES").map(|b| raw_line[..b].chars().count()).unwrap_or(78);
+                    continue;
+                }
+                if lt.starts_with("DReV /") || lt.starts_with("Remarques") {
+                    in_kw_text = false;
+                    in_kw_table = false;
+                    continue;
+                }
+                if lt.is_empty() {
+                    continue;
+                }
+
+                if in_kw_text {
+                    let left_fr = slice_chars(raw_line, 0, Some(col_text_en.saturating_sub(2)));
+                    if !left_fr.is_empty() {
+                        if !entry.text_fr.is_empty() {
+                            entry.text_fr.push(' ');
+                        }
+                        entry.text_fr.push_str(&left_fr);
+                    }
+                } else if in_kw_table {
+                    let k_fr = slice_chars(raw_line, 0, Some(col_kw_en.saturating_sub(2)));
+                    let k_en = slice_chars(raw_line, col_kw_en.saturating_sub(2), Some(col_panel.saturating_sub(2)));
+                    let pan = slice_chars(raw_line, col_panel.saturating_sub(2), None);
+                    if !k_fr.is_empty() && !entry.keywords_fr.contains(&k_fr) {
+                        entry.keywords_fr.push(k_fr);
+                    }
+                    if !k_en.is_empty() && !entry.keywords_en.contains(&k_en) {
+                        entry.keywords_en.push(k_en);
+                    }
+                    if !pan.is_empty() && pan.contains('_') && !entry.hceres_panels.contains(&pan) {
+                        entry.hceres_panels.push(pan);
+                    }
+                }
+            }
+        }
+    }
+
+    // Fusionner les Responsable(s) issus du tableau de Page 1/2 dans chaque sous-structure
+    for (acr, nom, resps) in &table_subs {
+        if let Some(sub) = comp_map.get_mut(acr) {
+            if sub.name_fr == sub.code && !nom.is_empty() {
+                sub.name_fr = nom.clone();
+            }
+            sub.responsables = resps.clone();
+        } else if !nom.is_empty() || !resps.is_empty() {
+            comp_order.push(acr.clone());
+            comp_map.insert(
+                acr.clone(),
+                DrevSubstructure {
+                    code: acr.clone(),
+                    kind: "Sous-structure".to_string(),
+                    name_fr: if nom.is_empty() { acr.clone() } else { nom.clone() },
+                    url: String::new(),
+                    responsables: resps.clone(),
+                    text_fr: String::new(),
+                    keywords_fr: Vec::new(),
+                    keywords_en: Vec::new(),
+                    hceres_panels: Vec::new(),
+                },
+            );
+        }
+    }
+
+    let substructures = comp_order
+        .into_iter()
+        .filter_map(|k| {
+            comp_map.remove(&k).map(|mut sub| {
+                sub.responsables.retain(|r| looks_like_person_name(r));
+                sub
+            })
+        })
+        .collect();
+
+    let full_name = if full_name_lines.is_empty() {
+        acronym_from_file.clone()
+    } else {
+        full_name_lines.join(" ")
+    };
+
+    Ok(DrevUnit {
+        directoire,
+        acronym: acronym_from_file,
+        full_name,
+        rnsr,
+        labellisation,
+        pole_ut,
+        direction,
+        localisation,
+        url,
+        validated,
+        presentation_fr: presentation_lines.join(" "),
+        focus_tes: focus_tes_lines.into_iter().take(12).collect::<Vec<_>>().join(" "),
+        tech_skills,
+        substructures,
+    })
+}
+
+fn build_ut_competence_docs(units: &[DrevUnit]) -> Vec<AlbertDocument> {
+    let mut docs = Vec::new();
+
+    for unit in units {
+        let val_str = if unit.validated {
+            "Validée par l'unité"
+        } else {
+            "Non validée par l'unité (DReV provisoire)"
+        };
+        let sub_summary: String = unit
+            .substructures
+            .iter()
+            .map(|s| {
+                if s.responsables.is_empty() {
+                    format!("{} ({})", s.name_fr, s.code)
+                } else {
+                    format!("{} ({}) [Resp: {}]", s.name_fr, s.code, s.responsables.join(", "))
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ; ");
+
+        let overview_text = format!(
+            "Fiche de compétences scientifiques UT (DReV) — Unité : {} ({}, RNSR : {}, {}). Directoire : {}, Pôle UT : {}. Direction : {}. Localisation : {}. Statut validation : {}. Présentation : {}. Équipes / Axes et responsables : {}.{}",
+            unit.acronym,
+            unit.full_name,
+            unit.rnsr,
+            unit.labellisation,
+            unit.directoire,
+            unit.pole_ut,
+            unit.direction,
+            unit.localisation,
+            val_str,
+            unit.presentation_fr,
+            sub_summary,
+            if unit.focus_tes.is_empty() {
+                String::new()
+            } else {
+                format!(" Focus Transition Écologique et Sociétale (TES) : {}.", unit.focus_tes)
+            }
+        );
+
+        docs.push(AlbertDocument {
+            id: format!("ut_unit_{}_{}", unit.acronym, unit.rnsr),
+            text: overview_text,
+            metadata: json!({
+                "entity_type": "ut_fiche_competence",
+                "lab_acronym": unit.acronym,
+                "rnsr": unit.rnsr,
+                "pole_ut": unit.pole_ut,
+                "directoire": unit.directoire,
+                "validation_statut": val_str,
+                "direction": unit.direction,
+                "source_ut": "DReV ProjetCarto UT"
+            }),
+        });
+
+        for sub in &unit.substructures {
+            if sub.text_fr.is_empty() && sub.keywords_fr.is_empty() && sub.responsables.is_empty() {
+                continue;
+            }
+            let kw_fr_str = sub.keywords_fr.iter().take(25).cloned().collect::<Vec<_>>().join(", ");
+            let kw_en_str = sub.keywords_en.iter().take(20).cloned().collect::<Vec<_>>().join(", ");
+            let panels_str = sub.hceres_panels.iter().take(8).cloned().collect::<Vec<_>>().join(", ");
+            let resp_str = if sub.responsables.is_empty() {
+                "Non précisé".to_string()
+            } else {
+                sub.responsables.join(", ")
+            };
+
+            let sub_text = format!(
+                "Fiche compétences scientifiques UT (DReV) — Laboratoire {} (RNSR : {}, {}, Pôle UT : {}). Sous-structure ({}) : {} ({}). Responsable(s) : {}. Direction unité : {}. Statut fiche : {}. Compétences scientifiques : {}. Mots-clés FR : {}. Mots-clés EN : {}. Sous-panels HCERES : {}.",
+                unit.acronym,
+                unit.rnsr,
+                unit.labellisation,
+                unit.pole_ut,
+                sub.kind,
+                sub.name_fr,
+                sub.code,
+                resp_str,
+                unit.direction,
+                val_str,
+                sub.text_fr,
+                kw_fr_str,
+                kw_en_str,
+                panels_str
+            );
+
+            docs.push(AlbertDocument {
+                id: format!("ut_sub_{}_{}", unit.acronym, sub.code),
+                text: sub_text,
+                metadata: json!({
+                    "entity_type": "ut_fiche_competence",
+                    "lab_acronym": unit.acronym,
+                    "rnsr": unit.rnsr,
+                    "pole_ut": unit.pole_ut,
+                    "sub_structure": sub.name_fr,
+                    "responsables": resp_str,
+                    "validation_statut": val_str,
+                    "source_ut": "DReV ProjetCarto UT"
+                }),
+            });
+        }
+
+        if !unit.tech_skills.is_empty() {
+            let tech_text = format!(
+                "Plateformes et compétences techniques UT (DReV) — Laboratoire {} (RNSR : {}, Direction : {}). Équipements / plateaux techniques : {}",
+                unit.acronym,
+                unit.rnsr,
+                unit.direction,
+                unit.tech_skills.join(" || ")
+            );
+            docs.push(AlbertDocument {
+                id: format!("ut_tech_{}_{}", unit.acronym, unit.rnsr),
+                text: tech_text,
+                metadata: json!({
+                    "entity_type": "ut_fiche_competence",
+                    "lab_acronym": unit.acronym,
+                    "rnsr": unit.rnsr,
+                    "pole_ut": unit.pole_ut,
+                    "validation_statut": val_str,
+                    "source_ut": "DReV Compétences techniques UT"
+                }),
+            });
+        }
+    }
+
+    docs
+}
+
+struct HarvestedResearcher {
+    name: String,
+    id_hal: String,
+    rnsr: String,
+    labs: String,
+    tokens: HashSet<String>,
+}
+
+fn load_harvested_researchers(output_dir: &Path) -> Vec<HarvestedResearcher> {
+    let path = output_dir.join("albert_chercheurs.json");
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    let Ok(docs) = serde_json::from_str::<Vec<AlbertDocument>>(&raw) else {
+        return Vec::new();
+    };
+    docs.into_iter()
+        .map(|d| {
+            let name = d.metadata["name"]
+                .as_str()
+                .or_else(|| d.metadata["researcher_name"].as_str())
+                .unwrap_or("")
+                .to_string();
+            let id_hal = d.metadata["id_hal"].as_str().unwrap_or("").to_string();
+            let mut rnsr = d.metadata["rnsr"].as_str().unwrap_or("").to_string();
+            if let Some(arr) = d.metadata["lab_codes"].as_array() {
+                for item in arr {
+                    if let Some(code) = item.as_str() {
+                        if !rnsr.contains(code) {
+                            if !rnsr.is_empty() {
+                                rnsr.push(',');
+                            }
+                            rnsr.push_str(code);
+                        }
+                    }
+                }
+            }
+            let labs = d
+                .text
+                .split("Laboratoire(s) d'affiliation :")
+                .nth(1)
+                .and_then(|s| s.split(". Établissements :").next())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let tokens: HashSet<String> = extract_keywords(&d.text).into_iter().collect();
+            HarvestedResearcher {
+                name,
+                id_hal,
+                rnsr,
+                labs,
+                tokens,
+            }
+        })
+        .filter(|r| !r.name.is_empty())
+        .collect()
+}
+
+fn load_all_ut_rnsrs(output_dir: &Path, units: &[DrevUnit]) -> Vec<String> {
+    let mut rnsrs = BTreeSet::new();
+    for u in units {
+        if !u.rnsr.is_empty() {
+            rnsrs.insert(u.rnsr.clone());
+        }
+    }
+    if let Ok(raw) = fs::read_to_string(output_dir.join("albert_laboratoires.json")) {
+        if let Ok(docs) = serde_json::from_str::<Vec<AlbertDocument>>(&raw) {
+            for d in docs {
+                if let Some(r) = d.metadata["rnsr"].as_str() {
+                    if !r.is_empty() {
+                        rnsrs.insert(r.to_string());
+                    }
+                }
+            }
+        }
+    }
+    rnsrs.into_iter().collect()
+}
+
+async fn query_hal_candidates(
+    client: &Client,
+    keywords: &[String],
+    rnsr_scope: &[String],
+) -> Vec<(String, String, String, usize)> {
+    if keywords.is_empty() || rnsr_scope.is_empty() {
+        return Vec::new();
+    }
+    let query_terms: Vec<String> = keywords.iter().take(6).cloned().collect();
+    let q_str = format!("({})", query_terms.join(" OR "));
+    let fq_rnsr = format!("labStructRnsrIdExt_s:({})", rnsr_scope.join(" OR "));
+
+    let resp = client
+        .get(HAL_API_URL)
+        .query(&[
+            ("q", q_str.as_str()),
+            ("fq", fq_rnsr.as_str()),
+            ("fq", "producedDateY_i:[2022 TO 2026]"),
+            ("rows", "10"),
+            ("fl", "authFullNameIdHal_fs,labStructAcronym_s,labStructRnsrIdExt_s"),
+            ("wt", "json"),
+        ])
+        .timeout(std::time::Duration::from_secs(6))
+        .send()
+        .await;
+
+    let Ok(r) = resp else {
+        return Vec::new();
+    };
+    let Ok(val) = r.json::<Value>().await else {
+        return Vec::new();
+    };
+    let Some(docs) = val["response"]["docs"].as_array() else {
+        return Vec::new();
+    };
+
+    let mut counts: HashMap<String, (String, String, String, usize)> = HashMap::new();
+    for doc in docs {
+        let lab_acro = doc["labStructAcronym_s"]
+            .as_array()
+            .and_then(|a| a.first())
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let lab_rnsr = doc["labStructRnsrIdExt_s"]
+            .as_array()
+            .and_then(|a| a.first())
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+
+        if let Some(authors) = doc["authFullNameIdHal_fs"].as_array() {
+            for a in authors {
+                let Some(raw_a) = a.as_str() else {
+                    continue;
+                };
+                let (name, id_hal) = match raw_a.split_once("_FacetSep_") {
+                    Some((n, id)) => (n.trim().to_string(), id.trim().to_string()),
+                    None => (raw_a.trim().to_string(), String::new()),
+                };
+                if name.is_empty() {
+                    continue;
+                }
+                let key = name.to_lowercase();
+                let entry = counts
+                    .entry(key)
+                    .or_insert_with(|| (name, id_hal.clone(), format!("{} ({})", lab_acro, lab_rnsr), 0));
+                if entry.1.is_empty() && !id_hal.is_empty() {
+                    entry.1 = id_hal;
+                }
+                entry.3 += 1;
+            }
+        }
+    }
+
+    let mut ranked: Vec<(String, String, String, usize)> = counts.into_values().collect();
+    ranked.sort_by(|a, b| b.3.cmp(&a.3).then_with(|| b.1.is_empty().cmp(&a.1.is_empty()).reverse()));
+    ranked.truncate(5);
+    ranked
+}
+
+/// Rapproche les thématiques des répondants anonymes Excel avec les fiches DReV et les chercheurs HAL.
+async fn match_respondents_to_experts(
+    client: &Client,
+    units: &[DrevUnit],
+    survey_rows: &[SurveyExpertRow],
+    researchers: &[HarvestedResearcher],
+    all_rnsrs: &[String],
+    verify_with_hal: bool,
+) -> Vec<ExpertIdentificationProposal> {
+    // IDF sur le corpus des chercheurs récoltés
+    let mut df: HashMap<String, usize> = HashMap::new();
+    for r in researchers {
+        for t in &r.tokens {
+            *df.entry(t.clone()).or_insert(0) += 1;
+        }
+    }
+    let n_res = researchers.len().max(1) as f64;
+
+    // Préparer les index textuels des sous-structures DReV
+    struct DrevIndexItem<'a> {
+        unit: &'a DrevUnit,
+        sub: Option<&'a DrevSubstructure>,
+        tokens: HashSet<String>,
+        en_keywords: Vec<String>,
+    }
+
+    let mut drev_index: Vec<DrevIndexItem<'_>> = Vec::new();
+    let mut df_drev: HashMap<String, usize> = HashMap::new();
+    for u in units {
+        let base_str = format!("{} {} {} {}", u.acronym, u.full_name, u.presentation_fr, u.focus_tes);
+        let base_toks: HashSet<String> = extract_keywords(&base_str).into_iter().collect();
+        for t in &base_toks {
+            *df_drev.entry(t.clone()).or_insert(0) += 1;
+        }
+        drev_index.push(DrevIndexItem {
+            unit: u,
+            sub: None,
+            tokens: base_toks,
+            en_keywords: Vec::new(),
+        });
+        for s in &u.substructures {
+            let sub_str = format!(
+                "{} {} {} {} {}",
+                u.acronym,
+                s.name_fr,
+                s.text_fr,
+                s.keywords_fr.join(" "),
+                s.keywords_en.join(" ")
+            );
+            let sub_toks: HashSet<String> = extract_keywords(&sub_str).into_iter().collect();
+            for t in &sub_toks {
+                *df_drev.entry(t.clone()).or_insert(0) += 1;
+            }
+            let en_kw: Vec<String> = s
+                .keywords_en
+                .iter()
+                .flat_map(|k| extract_keywords(k))
+                .take(8)
+                .collect();
+            drev_index.push(DrevIndexItem {
+                unit: u,
+                sub: Some(s),
+                tokens: sub_toks,
+                en_keywords: en_kw,
+            });
+        }
+    }
+    let n_drev = drev_index.len().max(1) as f64;
+
+    // 1er passage : matching DReV + chercheurs HAL locaux pour chaque répondant
+    struct PendingHal {
+        idx: usize,
+        hal_keywords: Vec<String>,
+        scoped_rnsrs: Vec<String>,
+    }
+    let mut proposals: Vec<ExpertIdentificationProposal> = Vec::with_capacity(survey_rows.len());
+    let mut pending_hal: Vec<PendingHal> = Vec::new();
+
+    for (p_idx, row) in survey_rows.iter().enumerate() {
+        let resp_id = format!("UT-EXP-{:03}", row.row_number);
+        let q_tokens = extract_keywords(&row.themes);
+        let q_raw_lower = row.themes.to_lowercase();
+
+        if q_tokens.is_empty() {
+            proposals.push(ExpertIdentificationProposal {
+                row_number: row.row_number,
+                respondent_id: resp_id,
+                consent: row.consent.clone(),
+                statut: row.statut.clone(),
+                themes: row.themes.clone(),
+                matched_ut_labs: Vec::new(),
+                matched_ut_teams: Vec::new(),
+                candidate_researchers: Vec::new(),
+            });
+            continue;
+        }
+
+        // Scoring DReV
+        let mut drev_scores: Vec<(f64, Vec<String>, &DrevIndexItem<'_>)> = Vec::new();
+        for item in &drev_index {
+            let mut sc = 0.0f64;
+            let mut ov = Vec::new();
+            let acro_lower = item.unit.acronym.to_lowercase();
+            if q_raw_lower.contains(&acro_lower) && acro_lower.len() >= 3 {
+                sc += 12.0;
+                ov.push(format!("mention:{}", item.unit.acronym));
+            }
+            for t in &q_tokens {
+                if item.tokens.contains(t) {
+                    let df_v = *df_drev.get(t).unwrap_or(&1) as f64;
+                    sc += ((n_drev + 1.0) / (df_v + 1.0)).ln().max(0.5);
+                    if !ov.contains(t) {
+                        ov.push(t.clone());
+                    }
+                }
+            }
+            if sc > 0.0 {
+                drev_scores.push((sc, ov, item));
+            }
+        }
+        drev_scores.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+
+        let mut matched_labs = Vec::new();
+        let mut matched_lab_rnsrs = Vec::new();
+        let mut matched_teams = Vec::new();
+        let mut drev_en_boost: Vec<String> = Vec::new();
+        let mut drev_candidates: Vec<CandidateResearcher> = Vec::new();
+
+        for (sc, ov, item) in drev_scores.iter().take(4) {
+            let lab_tag = format!("{} ({})", item.unit.acronym, item.unit.rnsr);
+            if !matched_labs.contains(&lab_tag) {
+                matched_labs.push(lab_tag);
+                if !item.unit.rnsr.is_empty() {
+                    matched_lab_rnsrs.push(item.unit.rnsr.clone());
+                }
+            }
+            if let Some(sub) = item.sub {
+                let team_tag = if sub.responsables.is_empty() {
+                    format!("{} · {}", item.unit.acronym, sub.name_fr)
+                } else {
+                    format!(
+                        "{} · {} (Resp: {})",
+                        item.unit.acronym,
+                        sub.name_fr,
+                        sub.responsables.join(", ")
+                    )
+                };
+                if !matched_teams.contains(&team_tag) && matched_teams.len() < 3 {
+                    matched_teams.push(team_tag);
+                }
+                for ek in &item.en_keywords {
+                    if !drev_en_boost.contains(ek) && drev_en_boost.len() < 4 {
+                        drev_en_boost.push(ek.clone());
+                    }
+                }
+                for resp_name in sub.responsables.iter().take(2) {
+                    if *sc >= 5.0 {
+                        drev_candidates.push(CandidateResearcher {
+                            name: resp_name.clone(),
+                            id_hal: String::new(),
+                            lab: format!("{} · {}", item.unit.acronym, sub.name_fr),
+                            rnsr: item.unit.rnsr.clone(),
+                            confidence: if *sc >= 10.0 { "Élevée (DReV)".to_string() } else { "Moyenne (DReV)".to_string() },
+                            score: *sc,
+                            evidence: format!("Responsable d'équipe DReV ({})", ov.iter().take(4).cloned().collect::<Vec<_>>().join(", ")),
+                        });
+                    }
+                }
+            }
+        }
+
+        // Scoring chercheurs HAL locaux
+        let mut expanded_q = q_tokens.clone();
+        for ek in &drev_en_boost {
+            if !expanded_q.contains(ek) {
+                expanded_q.push(ek.clone());
+            }
+        }
+        let mut res_scores: Vec<(f64, Vec<String>, &HarvestedResearcher)> = Vec::new();
+        for r in researchers {
+            let mut sc = 0.0f64;
+            let mut ov = Vec::new();
+            for t in &expanded_q {
+                if r.tokens.contains(t) {
+                    let df_v = *df.get(t).unwrap_or(&1) as f64;
+                    sc += ((n_res + 1.0) / (df_v + 1.0)).ln().max(0.5);
+                    ov.push(t.clone());
+                }
+            }
+            if sc > 0.0 {
+                if matched_lab_rnsrs
+                    .iter()
+                    .any(|rnsr| r.rnsr.contains(rnsr) || r.labs.contains(rnsr))
+                {
+                    sc *= 1.35;
+                }
+                res_scores.push((sc, ov, r));
+            }
+        }
+        res_scores.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+
+        let mut candidates = drev_candidates;
+        for (sc, ov, r) in res_scores.into_iter().take(3) {
+            if candidates.iter().any(|c| c.name.eq_ignore_ascii_case(&r.name)) {
+                continue;
+            }
+            let conf = if sc >= 14.0 && ov.len() >= 3 {
+                "Élevée (HAL)"
+            } else if sc >= 8.0 && ov.len() >= 2 {
+                "Moyenne (HAL)"
+            } else {
+                "Piste à confirmer"
+            };
+            candidates.push(CandidateResearcher {
+                name: r.name.clone(),
+                id_hal: r.id_hal.clone(),
+                lab: r.labs.clone(),
+                rnsr: r.rnsr.clone(),
+                confidence: conf.to_string(),
+                score: (sc * 10.0).round() / 10.0,
+                evidence: format!("Mots-clés HAL : {}", ov.iter().take(5).cloned().collect::<Vec<_>>().join(", ")),
+            });
+        }
+
+        if verify_with_hal && (row.available_for_expertise || row.follow_only) {
+            let mut hal_kw: Vec<String> = q_tokens.iter().take(4).cloned().collect();
+            for ek in drev_en_boost.iter().take(2) {
+                if !hal_kw.contains(ek) {
+                    hal_kw.push(ek.clone());
+                }
+            }
+            let scope = if matched_lab_rnsrs.is_empty() {
+                all_rnsrs.iter().take(30).cloned().collect()
+            } else {
+                matched_lab_rnsrs
+            };
+            pending_hal.push(PendingHal {
+                idx: p_idx,
+                hal_keywords: hal_kw,
+                scoped_rnsrs: scope,
+            });
+        }
+
+        proposals.push(ExpertIdentificationProposal {
+            row_number: row.row_number,
+            respondent_id: resp_id,
+            consent: row.consent.clone(),
+            statut: row.statut.clone(),
+            themes: row.themes.clone(),
+            matched_ut_labs: matched_labs,
+            matched_ut_teams: matched_teams,
+            candidate_researchers: candidates,
+        });
+    }
+
+    // 2e passage (optionnel, réseau) : vérification ciblée sur HAL Search API 2022–2026
+    if verify_with_hal && !pending_hal.is_empty() {
+        let sem = Arc::new(Semaphore::new(4));
+        let hal_results = stream::iter(pending_hal)
+            .map(|task| {
+                let client = client.clone();
+                let sem = sem.clone();
+                async move {
+                    let _permit = sem.acquire().await.expect("Semaphore fermé");
+                    let hits = query_hal_candidates(&client, &task.hal_keywords, &task.scoped_rnsrs).await;
+                    (task.idx, hits)
+                }
+            })
+            .buffer_unordered(4)
+            .collect::<Vec<_>>()
+            .await;
+
+        for (idx, hits) in hal_results {
+            if let Some(prop) = proposals.get_mut(idx) {
+                for (name, id_hal, lab, count) in hits.into_iter().take(3) {
+                    if let Some(existing) = prop
+                        .candidate_researchers
+                        .iter_mut()
+                        .find(|c| c.name.eq_ignore_ascii_case(&name))
+                    {
+                        if existing.id_hal.is_empty() && !id_hal.is_empty() {
+                            existing.id_hal = id_hal;
+                        }
+                        existing.confidence = "Élevée (HAL direct + croisé)".to_string();
+                        existing.evidence = format!("{} | {} pub. HAL 2022-2026", existing.evidence, count);
+                    } else {
+                        prop.candidate_researchers.push(CandidateResearcher {
+                            name,
+                            id_hal,
+                            lab,
+                            rnsr: String::new(),
+                            confidence: if count >= 2 { "Moyenne (HAL 2022-2026)".to_string() } else { "Piste HAL 2022-2026".to_string() },
+                            score: count as f64 * 4.0,
+                            evidence: format!("{} publication(s) HAL UT 2022-2026 sur ces mots-clés", count),
+                        });
+                    }
+                }
+                prop.candidate_researchers.truncate(5);
+            }
+        }
+    }
+
+    proposals
+}
+
+fn build_ut_experts_docs(proposals: &[ExpertIdentificationProposal]) -> Vec<AlbertDocument> {
+    let mut docs = Vec::new();
+    for p in proposals {
+        // Ne pas recommander dans Albert les répondants ayant explicitement refusé ("Non")
+        if p.consent.trim().eq_ignore_ascii_case("Non") || p.themes.trim().len() < 3 {
+            continue;
+        }
+        let labs_str = if p.matched_ut_labs.is_empty() {
+            "À préciser".to_string()
+        } else {
+            p.matched_ut_labs.join(", ")
+        };
+        let teams_str = if p.matched_ut_teams.is_empty() {
+            "Aucune équipe DReV directement rattachée".to_string()
+        } else {
+            p.matched_ut_teams.join(" ; ")
+        };
+        let cands_str = if p.candidate_researchers.is_empty() {
+            "Aucune identité candidate trouvée automatiquement".to_string()
+        } else {
+            p.candidate_researchers
+                .iter()
+                .map(|c| {
+                    let idh = if c.id_hal.is_empty() {
+                        "IdHAL non renseigné".to_string()
+                    } else {
+                        format!("IdHAL: {}", c.id_hal)
+                    };
+                    format!("{} ({}, {} — {})", c.name, idh, c.lab, c.confidence)
+                })
+                .collect::<Vec<_>>()
+                .join(" ; ")
+        };
+
+        let text = format!(
+            "Expert volontaire UT (Enquête interne — {}, ligne Excel {}, statut : {}, consentement : {}). Thématiques d'expertise déclarées : {}. Laboratoires UT probables : {}. Équipes DReV rapprochées : {}. Pistes d'identification chercheurs HAL/DReV (à confirmer ultérieurement) : {}.",
+            p.respondent_id,
+            p.row_number,
+            p.statut,
+            p.consent,
+            p.themes,
+            labs_str,
+            teams_str,
+            cands_str
+        );
+
+        docs.push(AlbertDocument {
+            id: format!("ut_expert_row_{}", p.row_number),
+            text,
+            metadata: json!({
+                "entity_type": "ut_expert_enquete",
+                "respondent_id": p.respondent_id,
+                "consentement": p.consent,
+                "statut": p.statut,
+                "labos_probables": labs_str,
+                "source_ut": "Enquête Experts UT 15dec2026"
+            }),
+        });
+    }
+    docs
+}
+
+fn write_identification_reports(
+    output_dir: &Path,
+    proposals: &[ExpertIdentificationProposal],
+) -> Result<(PathBuf, PathBuf)> {
+    let md_path = output_dir.join("ut_experts_identifications.md");
+    let csv_path = output_dir.join("ut_experts_identifications.csv");
+    let json_path = output_dir.join("ut_experts_identifications.json");
+
+    fs::write(&json_path, serde_json::to_string_pretty(proposals)?)?;
+
+    let mut md = String::new();
+    md.push_str("# Proposition d'identification des experts UT (Enquête 15 déc. 2026 × Fiches DReV × HAL)\n\n");
+    md.push_str("> **Note méthodologique :** Le fichier Excel source est anonymisé. Les noms ci-dessous sont des **pistes de rapprochement** générées automatiquement à partir des compétences DReV, des responsables d'équipes et des publications HAL UT (2022–2026), à valider en Phase 2.\n\n");
+    md.push_str("| ID | Ligne | Consentement | Statut | Thématiques (extrait) | Labo(s) UT probable(s) | Chercheurs candidats proposés |\n");
+    md.push_str("| --- | --- | --- | --- | --- | --- | --- |\n");
+
+    let mut csv = String::from("\u{FEFF}ID;Ligne;Consentement;Statut;Thematiques;Labos_UT_Probables;Equipes_DReV;Candidats_Chercheurs\n");
+    let csv_esc = |s: &str| format!("\"{}\"", s.replace('"', "\"\"").replace(['\r', '\n'], " "));
+
+    for p in proposals {
+        let excerpt: String = p.themes.replace(['\r', '\n'], " ").chars().take(90).collect();
+        let labs = p.matched_ut_labs.join(", ");
+        let teams = p.matched_ut_teams.join(" ; ");
+        let cands = p
+            .candidate_researchers
+            .iter()
+            .map(|c| {
+                if c.id_hal.is_empty() {
+                    format!("{} [{}]", c.name, c.confidence)
+                } else {
+                    format!("{} ({}) [{}]", c.name, c.id_hal, c.confidence)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ; ");
+
+        md.push_str(&format!(
+            "| {} | {} | {} | {} | {} | {} | {} |\n",
+            p.respondent_id,
+            p.row_number,
+            p.consent.replace('|', "/"),
+            p.statut.replace('|', "/"),
+            excerpt.replace('|', "/"),
+            labs.replace('|', "/"),
+            cands.replace('|', "/")
+        ));
+
+        csv.push_str(&format!(
+            "{};{};{};{};{};{};{};{}\n",
+            csv_esc(&p.respondent_id),
+            p.row_number,
+            csv_esc(&p.consent),
+            csv_esc(&p.statut),
+            csv_esc(&p.themes),
+            csv_esc(&labs),
+            csv_esc(&teams),
+            csv_esc(&cands)
+        ));
+    }
+
+    fs::write(&md_path, md)?;
+    fs::write(&csv_path, csv)?;
+
+    Ok((md_path, csv_path))
+}
+
+/// Recherche le dossier `data_ut` par défaut et importe les fiches DReV + Excel experts UT dans `output_dir`.
+pub async fn run_ut_import(
+    client: &Client,
+    data_dir: &Path,
+    output_dir: &Path,
+    verify_with_hal: bool,
+) -> Result<UtImportSummary> {
+    if !data_dir.exists() {
+        return Err(anyhow!(
+            "Répertoire de données UT introuvable : {}",
+            data_dir.display()
+        ));
+    }
+    fs::create_dir_all(output_dir)?;
+
+    let carto_dir = if data_dir.join("CartographieUT").is_dir() {
+        data_dir.join("CartographieUT")
+    } else {
+        data_dir.to_path_buf()
+    };
+
+    let mut pdf_paths: Vec<PathBuf> = fs::read_dir(&carto_dir)?
+        .filter_map(|e| e.ok().map(|x| x.path()))
+        .filter(|p| {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .map_or(false, |e| e.eq_ignore_ascii_case("pdf"))
+        })
+        .collect();
+    pdf_paths.sort();
+
+    let mut units = Vec::new();
+    if !pdf_paths.is_empty() {
+        let pdftotext_bin = find_pdftotext_binary().ok_or_else(|| {
+            anyhow!("Outil `pdftotext` (Poppler) requis pour extraire les fiches PDF CartographieUT.")
+        })?;
+        println!(
+            "1. Extraction des {} fiches de compétences scientifiques UT (DReV)...",
+            pdf_paths.len()
+        );
+        for p in &pdf_paths {
+            match parse_drev_pdf(p, pdftotext_bin) {
+                Ok(u) => units.push(u),
+                Err(e) => eprintln!("   [avertissement] {} ignoré : {}", p.display(), e),
+            }
+        }
+    }
+
+    let comp_docs = build_ut_competence_docs(&units);
+    fs::write(
+        output_dir.join("albert_ut_competences.json"),
+        serde_json::to_string_pretty(&comp_docs)?,
+    )?;
+    println!(
+        "   -> {} fiches compétences UT générées ({} unités DReV).",
+        comp_docs.len(),
+        units.len()
+    );
+
+    // Trouver le fichier Excel des experts UT
+    let xlsx_path = fs::read_dir(data_dir)?
+        .filter_map(|e| e.ok().map(|x| x.path()))
+        .find(|p| {
+            p.extension()
+                .and_then(|e| e.to_str())
+                .map_or(false, |e| e.eq_ignore_ascii_case("xlsx"))
+        });
+
+    let mut survey_rows = Vec::new();
+    let mut active_experts = 0usize;
+    let mut report_md_path = output_dir.join("ut_experts_identifications.md");
+    let mut report_csv_path = output_dir.join("ut_experts_identifications.csv");
+
+    if let Some(xp) = xlsx_path {
+        println!("2. Lecture du fichier Excel des experts UT : {}...", xp.display());
+        survey_rows = parse_xlsx_survey(&xp)?;
+        let researchers = load_harvested_researchers(output_dir);
+        let all_rnsrs = load_all_ut_rnsrs(output_dir, &units);
+
+        println!(
+            "3. Rapprochement des {} répondants UT avec {} chercheurs HAL et {} unités DReV{}...",
+            survey_rows.len(),
+            researchers.len(),
+            units.len(),
+            if verify_with_hal { " (+ interrogation HAL API)" } else { "" }
+        );
+        let proposals = match_respondents_to_experts(
+            client,
+            &units,
+            &survey_rows,
+            &researchers,
+            &all_rnsrs,
+            verify_with_hal,
+        )
+        .await;
+
+        let expert_docs = build_ut_experts_docs(&proposals);
+        active_experts = expert_docs.len();
+        fs::write(
+            output_dir.join("albert_ut_experts_themes.json"),
+            serde_json::to_string_pretty(&expert_docs)?,
+        )?;
+
+        let (md_p, csv_p) = write_identification_reports(output_dir, &proposals)?;
+        report_md_path = md_p;
+        report_csv_path = csv_p;
+        println!(
+            "   -> {} profils experts UT générés + rapport d'identification écrit dans {}.",
+            active_experts,
+            report_md_path.display()
+        );
+    }
+
+    Ok(UtImportSummary {
+        data_dir: data_dir.display().to_string(),
+        output_dir: output_dir.display().to_string(),
+        pdf_units: units.len(),
+        competence_docs: comp_docs.len(),
+        survey_rows: survey_rows.len(),
+        active_experts,
+        hal_verified: verify_with_hal,
+        report_md_path: report_md_path.display().to_string(),
+        report_csv_path: report_csv_path.display().to_string(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_decode_xml_entities_and_keywords() {
+        assert_eq!(decode_xml_entities("A &amp; B &#233; &#xE9;"), "A & B é é");
+        let kws = extract_keywords("Pollution atmosphérique et modélisation physico-chimique");
+        assert!(kws.contains(&"pollution".to_string()));
+        assert!(kws.contains(&"atmospherique".to_string()));
+        assert!(kws.contains(&"modelisation".to_string()));
+    }
+
+    #[test]
+    fn test_parse_xlsx_real_if_present() {
+        let path = Path::new("data_ut/Themes-statuts_repondants-experts_15dec2026.xlsx");
+        if path.exists() {
+            let rows = parse_xlsx_survey(path).expect("Excel UT doit être lisible");
+            assert!(rows.len() >= 100);
+            // Ligne 12 n'a pas de colonne B dans le XML : C ne doit pas glisser dans B
+            let r12 = rows.iter().find(|r| r.row_number == 12).expect("Ligne 12 présente");
+            assert_eq!(r12.consent, "Non");
+            assert_eq!(r12.themes, "");
+            assert!(r12.statut.contains("Chercheur"));
+        }
+    }
+}

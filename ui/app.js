@@ -15,6 +15,12 @@ const PRESETS = {
     "Quels chercheurs à Toulouse travaillent sur la transition agroécologique et l'alimentation ?",
     "Quels domaines scientifiques forts de l'UT présentent des trous dans la raquette SAPS ?"
   ],
+  mediateur_ut: [
+    "Quelles équipes, chercheurs et plateformes UT sont mobilisables sur l'IA, la robotique et l'espace ?",
+    "Quels experts volontaires UT et quelles unités DReV travaillent sur l'eau, l'écologie et la transition agroécologique ?",
+    "Quelles compétences techniques et Focus TES de l'UT répondent aux enjeux de santé, numérique et société ?",
+    "Quelles unités DReV UT en SHS/ACTIHS ont des équipes et responsables mobilisables pour un projet SAPS ?"
+  ],
   elu: [
     "Quelles expertises locales sur la gestion de l'eau et les délibérations récentes ?",
     "Quels leviers scientifiques et territoriaux pour l'adaptation climatique et les mobilités à Toulouse ?",
@@ -25,11 +31,24 @@ const PRESETS = {
 
 const ROLE_HINTS = {
   mediateur: "<strong>Vue Médiateur SAPS :</strong> identifie les chercheurs (IdHAL), laboratoires (RNSR/UMR), projets financés et repère les <em>« trous dans la raquette »</em> (forte recherche sans projet SAPS).",
+  mediateur_ut: "<strong>Médiateur · Vision UT :</strong> croise les <strong>fiches de compétences scientifiques DReV UT</strong>, le vivier d'<strong>experts volontaires UT</strong> et HAL/scanR pour proposer équipes, responsables, plateformes techniques et chercheurs de l'Université de Toulouse.",
   elu: "<strong>Vue Élu / Décideur :</strong> synthétise les consensus scientifiques, propose des leviers d'action publique territoriale et les croise avec les délibérations de Toulouse Métropole."
 };
 
+function roleDisplayLabel(role) {
+  if (role === "elu") return "Vue Élu / Décideur";
+  if (role === "mediateur_ut") return "Médiateur · Vision UT";
+  return "Vue Médiateur SAPS";
+}
+
+function roleShortTag(role) {
+  if (role === "elu") return "Élu";
+  if (role === "mediateur_ut") return "Vision UT";
+  return "SAPS";
+}
+
 let currentRole = "mediateur";
-let currentAppVersion = "1.4.5";
+let currentAppVersion = "1.5.0";
 let lastRawMarkdown = "";
 let lastRagResult = null;
 let pendingDownloadUrl = "";
@@ -211,7 +230,7 @@ function renderHistory() {
     const item = document.createElement("button");
     item.type = "button";
     item.className = "history-item";
-    item.textContent = `[${entry.role === "elu" ? "Élu" : "SAPS"}] ${entry.question}`;
+    item.textContent = `[${roleShortTag(entry.role)}] ${entry.question}`;
     item.onclick = () => {
       setRole(entry.role);
       questionInput.value = entry.question;
@@ -363,8 +382,7 @@ function displayResult(data, elapsedSec) {
   const exportStatus = document.getElementById("exportStatus");
   if (exportStatus) exportStatus.textContent = "";
   resultCard.style.display = "block";
-  document.getElementById("resultRoleBadge").textContent =
-    data.role === "elu" ? "Vue Élu / Décideur" : "Vue Médiateur SAPS";
+  document.getElementById("resultRoleBadge").textContent = roleDisplayLabel(data.role);
   document.getElementById("resultCollectionBadge").textContent =
     `${data.collection_name} (id=${data.collection_id})`;
   document.getElementById("resultTiming").textContent =
@@ -520,7 +538,7 @@ async function exportDocument(format, btn) {
       const blob = await resp.blob();
       const cd = resp.headers.get("Content-Disposition") || "";
       const match = cd.match(/filename="([^"]+)"/i);
-      const roleSuffix = (lastRagResult.role === "elu") ? "elu" : "mediateur";
+      const roleSuffix = (lastRagResult.role === "elu") ? "elu" : (lastRagResult.role === "mediateur_ut") ? "mediateur-ut" : "mediateur";
       const filename = match ? match[1] : `saps-ut-synthese-${roleSuffix}.${format}`;
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -610,6 +628,8 @@ async function initDesktopOrWeb() {
     } catch (_) {}
     document.getElementById("saveCfgBtn").style.display = "none";
     document.getElementById("harvestBtn").style.display = "none";
+    const importUtBtnWeb = document.getElementById("importUtBtn");
+    if (importUtBtnWeb) importUtBtnWeb.style.display = "none";
     document.getElementById("pushBtn").style.display = "none";
     apiKeyInput.disabled = true;
     apiKeyInput.placeholder = "Mode Web CLI : jeton lu depuis ALBERT_API_KEY / instance_albert.sh";
@@ -626,8 +646,9 @@ async function initDesktopOrWeb() {
     }
     if (cfg.has_api_key) {
       apiKeyInput.placeholder = `Clé configurée (${cfg.api_key_masked})`;
+      const utStatus = cfg.has_ut_data ? "Données UT DReV/Experts : prêtes" : "Données UT : non importées";
       desktopMsg.textContent = cfg.has_local_data
-        ? `Clé API prête · Données locales prêtes (${cfg.data_dir}).`
+        ? `Clé API prête · Données locales prêtes (${cfg.data_dir}) · ${utStatus}.`
         : `Clé API prête · Aucune donnée locale dans ${cfg.data_dir}.`;
     } else {
       togglePanel(desktopPanel, true);
@@ -670,6 +691,24 @@ async function initDesktopOrWeb() {
       btn.disabled = false;
     }
   });
+
+  const importUtBtn = document.getElementById("importUtBtn");
+  if (importUtBtn) {
+    importUtBtn.addEventListener("click", async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      desktopMsg.textContent = "Import des fiches UT (DReV PDF) & experts volontaires (Excel + HAL)…";
+      try {
+        const sum = await invoke("import_ut_data_cmd", { verifyHal: true, dataDir: null });
+        desktopMsg.textContent =
+          `Import UT terminé : ${sum.pdf_units} unités DReV (${sum.competence_docs} fiches), ${sum.active_experts} experts UT actifs · Rapport : ${sum.report_md_path}`;
+      } catch (err) {
+        desktopMsg.textContent = `Erreur import UT : ${err}`;
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  }
 
   document.getElementById("pushBtn").addEventListener("click", async (e) => {
     const btn = e.currentTarget;

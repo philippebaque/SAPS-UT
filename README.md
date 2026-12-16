@@ -4,6 +4,7 @@ Plateforme d’aide à la décision **Science Avec et Pour la Société (SAPS)**
 
 - **Vue Élu / Décideur** : synthèse des consensus scientifiques locaux, leviers d’action publique et rapprochement avec les délibérations de Toulouse Métropole.
 - **Vue Médiateur SAPS** : identification des experts (IdHAL), des laboratoires (RNSR/UMR), des projets financés et repérage des *« trous dans la raquette »* (`has_anr_saps: false`).
+- **Médiateur · Vision UT** : croisement des **fiches de compétences scientifiques DReV de l’Université de Toulouse** et du vivier interne d’**experts volontaires UT** (conservés localement et exclus de Git) avec les données HAL/scanR/ANR SAPS pour proposer équipes, responsables, plateformes techniques et chercheurs UT.
 - **Titrage & exports directs** : génération automatique d’un titre court et représentatif via Albert API, puis sauvegarde directe en **PDF**, **ODT** (LibreOffice / Word) et **Markdown**.
 
 ---
@@ -70,8 +71,11 @@ chmod 700 instance_albert.sh
 ```bash
 export ALBERT_API_KEY="votre_jeton_bearer_proconnect"
 
-# Moissonnage -> génère output_albert/*.json
+# Moissonnage -> génère output_albert/*.json (et importe data_ut/ s'il est présent)
 ./target/release/saps_harvester harvest
+
+# Import des données internes UT (fiches DReV PDF + Excel experts volontaires, non versionnés sur Git)
+./target/release/saps_harvester import-ut --dir data_ut
 
 # Indexation dans Albert API
 ./target/release/saps_harvester push-albert --collection "SAPS Toulouse" --replace
@@ -79,6 +83,7 @@ export ALBERT_API_KEY="votre_jeton_bearer_proconnect"
 # Interrogation RAG directe en CLI
 ./target/release/saps_harvester ask --role elu "Quelles expertises locales sur la gestion de l'eau ?"
 ./target/release/saps_harvester ask --role mediateur "Quels laboratoires travaillent sur l'IA à l'UT ?"
+./target/release/saps_harvester ask --role mediateur_ut "Quelles équipes, plateformes et experts UT sur la transition écologique ?"
 ```
 
 ### 3. Serveur Web local (`serve` / `serve_albert.sh`)
