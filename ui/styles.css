@@ -216,6 +216,31 @@ main {
   font-size: 0.98rem;
   color: var(--primary);
 }
+.help-block-wide {
+  grid-column: 1 / -1;
+}
+.help-modes-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 8px;
+  font-size: 0.85rem;
+  background: var(--surface);
+}
+.help-modes-table th,
+.help-modes-table td {
+  border: 1px solid var(--border);
+  padding: 8px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+.help-modes-table th {
+  background: #eaf1f8;
+  color: #0f365c;
+  font-weight: 700;
+}
+.help-modes-table tr:nth-child(even) td {
+  background: #fafbfd;
+}
 .help-block ul, .help-block ol {
   margin: 6px 0 0;
   padding-left: 1.25rem;

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Aide — SAPS-UT v1.6.0 (Université de Toulouse)</title>
+  <title>Aide — SAPS-UT v1.6.1 (Université de Toulouse)</title>
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -13,7 +13,7 @@
       <div class="header-left">
         <img src="favicon.svg" alt="SAPS-UT" class="brand-logo">
         <div class="brand">
-          <h1>Aide · SAPS-UT <span class="ver-badge">v1.6.0</span></h1>
+          <h1>Aide · SAPS-UT <span class="ver-badge">v1.6.1</span></h1>
           <p>Objectifs, mode d'emploi et gestion de votre clé Albert API</p>
         </div>
       </div>
@@ -31,10 +31,49 @@
           <h3>Objectifs de l'application</h3>
           <p><strong>SAPS-UT</strong> est une plateforme d'aide à la décision dédiée aux projets <strong>Science Avec et Pour la Société (SAPS)</strong> sur le périmètre de l'Université de Toulouse et de la COMUE.</p>
           <ul>
-            <li><strong>Pour les élus et décideurs :</strong> disposer d'une synthèse des consensus scientifiques locaux, des limites/incertitudes et des rapprochements avec les délibérations de Toulouse Métropole.</li>
-            <li><strong>Pour les médiateurs SAPS :</strong> identifier rapidement les chercheurs (avec IdHAL), les laboratoires (RNSR/UMR), leurs projets financés et repérer les <em>« trous dans la raquette »</em> (thématiques actives sans projet SAPS).</li>
+            <li><strong>Vue Élu / Décideur :</strong> disposer d'une synthèse des consensus scientifiques locaux, des leviers d'action publique et des incertitudes (avec option <em>Recherche étendue</em> pour rapprocher des délibérations de Toulouse Métropole).</li>
+            <li><strong>Vue Médiateur SAPS :</strong> identifier rapidement les chercheurs (avec IdHAL), les laboratoires (RNSR/UMR), leurs projets financés et repérer les <em>« trous dans la raquette »</em> (thématiques actives sans projet SAPS).</li>
             <li><strong>Médiateur · Vision UT :</strong> exploiter les fiches de compétences scientifiques DReV de l'Université de Toulouse et le vivier interne d'experts volontaires UT pour proposer des solutions, plateformes techniques et chercheurs/équipes mobilisables à l'UT.</li>
           </ul>
+        </div>
+        <div class="help-block help-block-wide">
+          <h3>Différence entre les 3 boutons de profil</h3>
+          <p>Les trois boutons situés au-dessus de la zone de question adaptent à la fois <strong>la stratégie de recherche documentaire dans Albert</strong> et <strong>la structuration de la réponse</strong> selon votre besoin :</p>
+          <table class="help-modes-table">
+            <thead>
+              <tr>
+                <th>Profil sélectionné</th>
+                <th>Pour qui &amp; objectif principal</th>
+                <th>Sources priorisées</th>
+                <th>Ce que contient la synthèse</th>
+                <th>Suffixe d'export</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Vue Médiateur SAPS</strong></td>
+                <td>Médiateurs SAPS à l'échelle du site toulousain (COMUE) : cartographier les forces académiques et monter de nouvelles actions SAPS.</td>
+                <td>Sources ouvertes 100 % scientifiques : <strong>AureHAL</strong>, <strong>HAL (2022–2026)</strong>, <strong>scanR</strong>, <strong>Data ANR SAPS</strong>.</td>
+                <td>Chercheurs nommés (IdHAL), laboratoires (RNSR/UMR), projets financés, angle de médiation et repérage des <em>« trous dans la raquette »</em> (<code>has_anr_saps: false</code>).</td>
+                <td><code>-mediateur</code></td>
+              </tr>
+              <tr>
+                <td><strong>Médiateur · Vision UT</strong></td>
+                <td>Médiateurs SAPS et directions de l'<strong>Université de Toulouse</strong> : trouver une solution, une équipe, un équipement ou un expert UT mobilisable.</td>
+                <td>Quotas équilibrés entre <strong>fiches de compétences DReV UT</strong> (pôles, équipes, responsables, Focus TES, plateformes), <strong>vivier d'experts volontaires UT</strong> et HAL / scanR / SAPS.</td>
+                <td>Unités/axes UT, responsables DReV, plateformes techniques, distinction stricte chercheurs nommés vs profils <code>UT-EXP-xxx</code> et <strong>réserve</strong> automatique si une fiche DReV est <em>Non validée par l'unité</em>.</td>
+                <td><code>-mediateur-ut</code></td>
+              </tr>
+              <tr>
+                <td><strong>Vue Élu / Décideur</strong></td>
+                <td>Élus, décideurs publics et gouvernance : éclairer une décision ou politique publique sans jargon opérationnel interne.</td>
+                <td>Socle 100 % scientifique (HAL, AureHAL, ANR, scanR, DReV). Inclut les <strong>délibérations de Toulouse Métropole</strong> uniquement si vous cliquez sur <em>Recherche étendue</em>.</td>
+                <td>Synthèse des consensus scientifiques, leviers d'action publique, limites/incertitudes et points de vigilance (plus actes territoriaux en mode étendu, sans jamais inventer de délibération).</td>
+                <td><code>-elu</code> (ou <code>-elu-etendu</code>)</td>
+              </tr>
+            </tbody>
+          </table>
+          <p style="margin-top:8px;"><strong>Rappel :</strong> dans les 3 modes, le bouton principal interroge exclusivement le <strong>socle 100 % scientifique</strong> ; le bouton <strong>Recherche étendue (+ Toulouse Métropole)</strong> ré-exécute la requête en ajoutant les délibérations administratives de la collectivité (signalé par un encart dédié et le suffixe <code>-etendu</code>).</p>
         </div>
         <div class="help-block">
           <h3>Mode d'emploi rapide</h3>
@@ -47,7 +86,7 @@
         </div>
         <div class="help-block">
           <h3>Données croisées &amp; Architecture</h3>
-          <p>Les réponses s'appuient sur des sources ouvertes vérifiées (<strong>AureHAL</strong>, <strong>HAL 2022–2026</strong>, <strong>Data ANR SAPS</strong>, <strong>scanR (#dataESR)</strong>, <strong>Open Data Toulouse Métropole</strong>) et, en mode <strong>Vision UT</strong>, sur les fiches de compétences scientifiques DReV et le vivier d'experts volontaires lus directement depuis le dépôt <code>fichiers.numerique.gouv.fr</code> lors du moissonnage, traités par recherche hybride, réordonnancement (<code>openweight-rerank</code>) et génération sourcée (<code>openweight-large</code>) sur Albert API (DINUM).</p>
+          <p>Les réponses s'appuient par défaut sur un <strong>socle 100 % scientifique</strong> (<strong>AureHAL</strong>, <strong>HAL 2022–2026</strong>, <strong>Data ANR SAPS</strong>, <strong>scanR (#dataESR)</strong>) complété en mode <strong>Vision UT</strong> par les fiches de compétences scientifiques DReV et le vivier d'experts volontaires lus depuis le dépôt <code>fichiers.numerique.gouv.fr</code> lors du moissonnage. L'inclusion des délibérations <strong>Open Data Toulouse Métropole</strong> est désactivée par défaut et réservée au bouton <em>Recherche étendue</em>. Chaque réponse passe par recherche hybride, réordonnancement (<code>openweight-rerank</code>), synthèse (<code>openweight-large</code>) et une passe d'audit anti-hallucination (<code>openweight-medium</code>) sur Albert API (DINUM).</p>
         </div>
         <div class="help-block">
           <h3>Récupérer et protéger votre clé API Albert</h3>
@@ -66,7 +105,7 @@
       </div>
       <div class="about-bar">
         <span><strong>Auteur :</strong> Philippe BAQUÉ (<a href="mailto:philippe@baque.fr">philippe@baque.fr</a>)</span>
-        <span><strong>Version :</strong> 1.6.0 (17 décembre 2026)</span>
+        <span><strong>Version :</strong> 1.6.1 (17 décembre 2026)</span>
         <span><strong>Copyright :</strong> © 2026 Philippe BAQUÉ</span>
       </div>
     </section>
