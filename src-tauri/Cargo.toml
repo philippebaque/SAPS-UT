@@ -1,6 +1,6 @@
 [package]
 name = "saps-ut-desktop"
-version = "1.5.2"
+version = "1.6.0"
 description = "Application desktop SAPS-UT — Aide à la décision (Université de Toulouse / COMUE)"
 authors = ["Philippe BAQUÉ"]
 edition = "2021"

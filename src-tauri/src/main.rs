@@ -1,7 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use saps_harvester::albert::{
-    get_collection_status_with_auth, push_to_albert_with_auth, query_albert_rag_with_auth,
+    get_collection_status_with_auth, push_to_albert_with_auth, query_albert_rag_with_options,
     AlbertCollectionStatus, AlbertRagResult, DEFAULT_COLLECTION_NAME,
 };
 use saps_harvester::export::{
@@ -234,6 +234,7 @@ async fn check_status(
 async fn ask_albert(
     question: String,
     role: String,
+    extended: Option<bool>,
     collection: Option<String>,
     api_key: Option<String>,
     state: State<'_, AppState>,
@@ -253,11 +254,12 @@ async fn ask_albert(
         });
     let key = effective_api_key(api_key.as_deref(), &state);
 
-    query_albert_rag_with_auth(
+    query_albert_rag_with_options(
         &state.client,
         &col,
         &role,
         question.trim(),
+        extended.unwrap_or(false),
         key.as_deref(),
         None,
     )

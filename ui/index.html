@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SAPS-UT v1.5.2 — Aide à la décision (Université de Toulouse)</title>
+  <title>SAPS-UT v1.6.0 — Aide à la décision (Université de Toulouse)</title>
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -17,7 +17,7 @@
         </div>
         <img src="favicon.svg" alt="SAPS-UT" class="brand-logo">
         <div class="brand">
-          <h1>SAPS-UT · Moteur d'aide à la décision <button type="button" class="ver-badge ver-btn" id="headerVerBadge" title="Cliquer pour vérifier les mises à jour">v1.5.2</button></h1>
+          <h1>SAPS-UT · Moteur d'aide à la décision <button type="button" class="ver-badge ver-btn" id="headerVerBadge" title="Cliquer pour vérifier les mises à jour">v1.6.0</button></h1>
           <p>Université de Toulouse / COMUE · HAL · Data ANR SAPS · scanR · Toulouse Métropole</p>
         </div>
       </div>
@@ -82,11 +82,17 @@
       <div class="presets" id="presets"></div>
 
       <div class="actions-row">
-        <span class="shortcut-hint">Astuce : Ctrl+Entrée (ou Cmd+Entrée) pour lancer la recherche hybride + rerank + synthèse Albert.</span>
-        <button type="button" class="btn-primary" id="askBtn">
-          <span class="spinner" id="spinner"></span>
-          <span id="askBtnLabel">Interroger Albert</span>
-        </button>
+        <span class="shortcut-hint">Par défaut : <strong>socle 100 % scientifique</strong> (HAL, AureHAL, ANR SAPS, scanR, UT). Ctrl/Cmd+Entrée pour interroger.</span>
+        <div class="action-buttons-group">
+          <button type="button" class="btn-primary" id="askBtn">
+            <span class="spinner" id="spinner"></span>
+            <span id="askBtnLabel">Interroger Albert (100 % scientifique)</span>
+          </button>
+          <button type="button" class="btn-extended" id="askExtendedBtn" title="Relancer en incluant aussi les délibérations de Toulouse Métropole (hors socle 100 % scientifique)">
+            <span class="spinner spinner-dark" id="spinnerExtended"></span>
+            <span id="askExtBtnLabel">Recherche étendue (+ Toulouse Métropole)</span>
+          </button>
+        </div>
       </div>
     </section>
 
@@ -96,6 +102,7 @@
       <div class="result-header">
         <div class="result-meta">
           <span class="badge" id="resultRoleBadge">Vue Médiateur SAPS</span>
+          <span class="badge scope-sci" id="resultScopeBadge">Socle 100 % scientifique</span>
           <span class="badge accent" id="resultCollectionBadge"></span>
           <span id="resultTiming"></span>
         </div>
@@ -105,6 +112,10 @@
           <button type="button" class="btn-secondary" id="exportMdBtn">Sauvegarder Markdown</button>
           <button type="button" class="btn-secondary" id="copyBtn">Copier</button>
         </div>
+      </div>
+
+      <div class="extended-alert" id="extendedScopeAlert">
+        <strong>⚠ Recherche étendue (+ Toulouse Métropole) :</strong> cette synthèse inclut des <strong>délibérations administratives de Toulouse Métropole</strong> en complément du socle scientifique. Ces sources relèvent d'actes politiques/territoriaux locaux (hors cadre 100 % scientifique) — les exports porteront le suffixe <code>-etendu</code>.
       </div>
 
       <div class="export-status" id="exportStatus"></div>
@@ -125,7 +136,7 @@
     </section>
 
     <footer class="app-footer" id="appFooter">
-      SAPS-UT <strong>v1.5.2</strong> (17 décembre 2026) · © 2026 <strong>Philippe BAQUÉ</strong> — <a href="mailto:philippe@baque.fr">philippe@baque.fr</a>
+      SAPS-UT <strong>v1.6.0</strong> (17 décembre 2026) · © 2026 <strong>Philippe BAQUÉ</strong> — <a href="mailto:philippe@baque.fr">philippe@baque.fr</a>
     </footer>
   </main>
 

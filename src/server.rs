@@ -1,4 +1,4 @@
-use crate::albert::{get_collection_status, query_albert_rag};
+use crate::albert::{get_collection_status, query_albert_rag_with_scope};
 use crate::export::{
     export_markdown, export_odt, export_pdf, suggest_export_filename, ExportFormat, ExportPayload,
 };
@@ -23,6 +23,8 @@ struct AskRequest {
     question: String,
     role: Option<String>,
     collection: Option<String>,
+    #[serde(default)]
+    extended: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -273,7 +275,8 @@ async fn handle_connection(
                 .filter(|s| !s.is_empty())
                 .unwrap_or(&default_collection);
 
-            match query_albert_rag(&client, collection, role, question).await {
+            let extended = req.extended.unwrap_or(false);
+            match query_albert_rag_with_scope(&client, collection, role, question, extended).await {
                 Ok(res) => {
                     let json_bytes = serde_json::to_vec(&res)?;
                     write_http_response(

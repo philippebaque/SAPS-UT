@@ -17,6 +17,8 @@ pub struct ExportPayload {
     pub collection_name: String,
     #[serde(default)]
     pub collection_id: i64,
+    #[serde(default)]
+    pub extended: bool,
     pub question: String,
     #[serde(default)]
     pub title: Option<String>,
@@ -384,7 +386,7 @@ fn role_filename_suffix(role: &str) -> &'static str {
     }
 }
 
-/// Propose un nom de fichier court et pertinent issu du titre, suffixé par -elu, -mediateur ou -mediateur-ut.
+/// Propose un nom de fichier court et pertinent issu du titre, suffixé par -elu, -mediateur ou -mediateur-ut (et -etendu en recherche étendue).
 pub fn suggest_export_filename(payload: &ExportPayload, fmt: ExportFormat) -> String {
     let source = payload
         .title
@@ -393,7 +395,14 @@ pub fn suggest_export_filename(payload: &ExportPayload, fmt: ExportFormat) -> St
         .unwrap_or_else(|| payload.question.clone());
     let slug = suggest_export_slug(&source);
     let role_suffix = role_filename_suffix(&payload.role);
-    format!("saps-ut-{}-{}.{}", slug, role_suffix, fmt.extension())
+    let ext_suffix = if payload.extended { "-etendu" } else { "" };
+    format!(
+        "saps-ut-{}-{}{}.{}",
+        slug,
+        role_suffix,
+        ext_suffix,
+        fmt.extension()
+    )
 }
 
 #[derive(Debug, Clone)]
@@ -642,7 +651,11 @@ fn source_summary_label(idx: usize, src: &AlbertSource) -> String {
     let meta = &src.metadata;
     let mut tags = vec![format!("#{}", idx + 1)];
     if let Some(et) = meta["entity_type"].as_str() {
-        tags.push(et.to_string());
+        if et == "deliberation_territoriale" {
+            tags.push("Toulouse Métropole — HORS SOCLE 100 % SCIENTIFIQUE".to_string());
+        } else {
+            tags.push(et.to_string());
+        }
     }
     if let Some(r) = meta["rnsr"].as_str().filter(|s| !s.is_empty()) {
         tags.push(format!("RNSR: {}", r));
@@ -662,6 +675,14 @@ fn source_summary_label(idx: usize, src: &AlbertSource) -> String {
     format!("[{}]", tags.join(" | "))
 }
 
+fn scope_label(extended: bool) -> &'static str {
+    if extended {
+        "Recherche étendue (+ Toulouse Métropole — hors cadre 100 % scientifique)"
+    } else {
+        "Socle 100 % scientifique (HAL, AureHAL, ANR SAPS, scanR, UT)"
+    }
+}
+
 /// Exporte la synthèse complète en Markdown (.md).
 pub fn export_markdown(payload: &ExportPayload) -> Vec<u8> {
     let doc_title = resolve_document_title(payload);
@@ -669,6 +690,10 @@ pub fn export_markdown(payload: &ExportPayload) -> Vec<u8> {
     out.push_str(&format!("# {}\n\n", doc_title));
     out.push_str("- **Document :** SAPS-UT — Synthèse d'aide à la décision\n");
     out.push_str(&format!("- **Profil :** {}\n", role_label(&payload.role)));
+    out.push_str(&format!(
+        "- **Périmètre des sources :** {}\n",
+        scope_label(payload.extended)
+    ));
     out.push_str(&format!(
         "- **Collection :** {} (id={})\n",
         payload.collection_name, payload.collection_id
@@ -678,6 +703,9 @@ pub fn export_markdown(payload: &ExportPayload) -> Vec<u8> {
         "- **Généré par :** SAPS-UT v{} ({}) — {}\n\n---\n\n",
         APP_VERSION, APP_DATE, EXPORT_ORG_FOOTER
     ));
+    if payload.extended {
+        out.push_str("> **Avertissement — Recherche étendue :** ce document inclut des délibérations de **Toulouse Métropole** (actes administratifs locaux) en plus des sources académiques ; les sources dépassent le cadre 100 % scientifique.\n\n");
+    }
     out.push_str(payload.answer.trim());
     out.push_str("\n\n");
 
@@ -836,6 +864,10 @@ pub fn export_odt(payload: &ExportPayload) -> Result<Vec<u8>> {
       <style:paragraph-properties fo:margin-left="0.5cm" fo:padding="0.18cm" fo:background-color="#fff8f7" fo:border-left="2.5pt solid #e93328"/>
       <style:text-properties fo:font-size="10pt" fo:font-style="italic" fo:color="#334155"/>
     </style:style>
+    <style:style style:name="ExtendedBanner" style:family="paragraph">
+      <style:paragraph-properties fo:margin-top="0.1cm" fo:margin-bottom="0.28cm" fo:padding="0.22cm" fo:background-color="#fff7ed" fo:border="0.75pt solid #f59e0b" fo:border-left="3pt solid #d97706"/>
+      <style:text-properties fo:font-size="9.5pt" fo:font-weight="bold" fo:color="#92400e"/>
+    </style:style>
     <style:style style:name="SourceCard" style:family="paragraph">
       <style:paragraph-properties fo:margin-bottom="0.18cm" fo:padding="0.18cm" fo:background-color="#f8fafc" fo:border="0.5pt solid #dce3ec"/>
       <style:text-properties fo:font-size="9pt" fo:color="#334155"/>
@@ -870,12 +902,16 @@ pub fn export_odt(payload: &ExportPayload) -> Result<Vec<u8>> {
     body_xml.push_str("  </table:table-row>\n");
     body_xml.push_str("</table:table>\n");
     body_xml.push_str(&format!(
-        "<text:p text:style-name=\"MetaBox\"><text:span text:style-name=\"Bold\">Profil :</text:span> {}<text:line-break/><text:span text:style-name=\"Bold\">Collection :</text:span> {} (id={})<text:line-break/><text:span text:style-name=\"Bold\">Question :</text:span> {}</text:p>\n",
+        "<text:p text:style-name=\"MetaBox\"><text:span text:style-name=\"Bold\">Profil :</text:span> {}<text:line-break/><text:span text:style-name=\"Bold\">Périmètre :</text:span> {}<text:line-break/><text:span text:style-name=\"Bold\">Collection :</text:span> {} (id={})<text:line-break/><text:span text:style-name=\"Bold\">Question :</text:span> {}</text:p>\n",
         xml_escape(role_label(&payload.role)),
+        xml_escape(scope_label(payload.extended)),
         xml_escape(&payload.collection_name),
         payload.collection_id,
         xml_escape(payload.question.trim()),
     ));
+    if payload.extended {
+        body_xml.push_str("<text:p text:style-name=\"ExtendedBanner\">Recherche étendue activée : ce document inclut des délibérations administratives de Toulouse Métropole en complément du socle 100 % scientifique.</text:p>\n");
+    }
 
     let blocks = parse_markdown_blocks(&payload.answer);
     for (idx_b, block) in blocks.iter().enumerate() {
@@ -1438,7 +1474,7 @@ pub fn export_pdf(payload: &ExportPayload) -> Result<Vec<u8>> {
 
     // Cartouche métadonnées + question
     let q_lines = wrap_text(&format!("Question : {}", payload.question.trim()), CONTENT_W - 20.0, 10.0);
-    let box_h = 34.0 + (q_lines.len() as f32 * 13.5);
+    let box_h = 48.0 + (q_lines.len() as f32 * 13.5);
     pdf.draw_rect(
         MARGIN_X,
         pdf.y - box_h + 10.0,
@@ -1460,12 +1496,59 @@ pub fn export_pdf(payload: &ExportPayload) -> Result<Vec<u8>> {
             payload.collection_id
         ),
     );
-    pdf.y -= 22.0;
+    pdf.y -= 19.0;
+    pdf.draw_text(
+        MARGIN_X + 10.0,
+        pdf.y,
+        "F2",
+        8.8,
+        if payload.extended {
+            (0.573, 0.251, 0.055)
+        } else {
+            (0.086, 0.396, 0.204)
+        },
+        &format!("Périmètre : {}", scope_label(payload.extended)),
+    );
+    pdf.y -= 17.0;
     for ql in q_lines {
         pdf.draw_text(MARGIN_X + 10.0, pdf.y, "F2", 10.0, (0.102, 0.141, 0.200), &ql);
         pdf.y -= 13.5;
     }
-    pdf.y -= 14.0;
+    pdf.y -= 10.0;
+
+    if payload.extended {
+        let ext_lines = wrap_text(
+            "Avertissement - Recherche étendue : ce document inclut des délibérations administratives de Toulouse Métropole (actes politiques locaux, hors cadre 100 % scientifique).",
+            CONTENT_W - 22.0,
+            9.2,
+        );
+        let ext_h = 14.0 + (ext_lines.len() as f32 * 12.5);
+        pdf.ensure_space(ext_h + 6.0);
+        pdf.draw_rect(
+            MARGIN_X,
+            pdf.y - ext_h + 10.0,
+            CONTENT_W,
+            ext_h,
+            (1.0, 0.969, 0.929),
+            Some((0.851, 0.467, 0.024)),
+        );
+        pdf.draw_rect(
+            MARGIN_X,
+            pdf.y - ext_h + 10.0,
+            3.0,
+            ext_h,
+            (0.851, 0.467, 0.024),
+            None,
+        );
+        pdf.y -= 4.0;
+        for el in ext_lines {
+            pdf.draw_text(MARGIN_X + 10.0, pdf.y, "F2", 9.2, (0.573, 0.251, 0.055), &el);
+            pdf.y -= 12.5;
+        }
+        pdf.y -= 12.0;
+    } else {
+        pdf.y -= 4.0;
+    }
 
     // Corps Markdown
     for block in parse_markdown_blocks(&payload.answer) {
@@ -1754,6 +1837,7 @@ mod tests {
             role: "mediateur".to_string(),
             collection_name: "SAPS Toulouse".to_string(),
             collection_id: 402721,
+            extended: false,
             question: "Quels laboratoires travaillent sur l'IA à l'UT ?".to_string(),
             title: Some("Laboratoires de recherche en IA à l'Université de Toulouse".to_string()),
             answer: "# 1. Experts identifiés\n\nRéponse avec **accents** (`IdHAL`), € et œuvre.\n\n| Laboratoire | Domaine | SAPS |\n| --- | --- | --- |\n| IRIT (UMR 5505) | IA & données | Non |\n\n- Élément 1\n- Élément 2\n\n> Note de médiation territoriale.".to_string(),
@@ -1833,10 +1917,11 @@ mod tests {
 
     #[test]
     fn test_suggest_export_filename_representative_and_short() {
-        let make = |role: &str, q: &str, title: Option<&str>| ExportPayload {
+        let make = |role: &str, extended: bool, q: &str, title: Option<&str>| ExportPayload {
             role: role.to_string(),
             collection_name: "SAPS Toulouse".to_string(),
             collection_id: 1,
+            extended,
             question: q.to_string(),
             title: title.map(str::to_string),
             answer: String::new(),
@@ -1847,6 +1932,7 @@ mod tests {
             suggest_export_filename(
                 &make(
                     "mediateur",
+                    false,
                     "Quels laboratoires travaillent sur l'IA à l'UT ?",
                     Some("Titre : \"L'intelligence artificielle dans les laboratoires de l'UT.\"")
                 ),
@@ -1856,21 +1942,21 @@ mod tests {
         );
         assert_eq!(
             suggest_export_filename(
-                &make("elu", "Quels laboratoires travaillent sur l'IA à l'UT ?", None),
+                &make("elu", false, "Quels laboratoires travaillent sur l'IA à l'UT ?", None),
                 ExportFormat::Pdf
             ),
             "saps-ut-laboratoires-ia-elu.pdf"
         );
         assert_eq!(
             suggest_export_filename(
-                &make("elu", "Quelles expertises locales sur la gestion de l'eau et les délibérations récentes ?", None),
+                &make("elu", false, "Quelles expertises locales sur la gestion de l'eau et les délibérations récentes ?", None),
                 ExportFormat::Odt
             ),
             "saps-ut-expertises-locales-gestion-eau-elu.odt"
         );
         assert_eq!(
             suggest_export_filename(
-                &make("mediateur", "Quels laboratoires travaillent sur l'IA et l'environnement sans projet SAPS ?", None),
+                &make("mediateur", false, "Quels laboratoires travaillent sur l'IA et l'environnement sans projet SAPS ?", None),
                 ExportFormat::Markdown
             ),
             "saps-ut-laboratoires-ia-environnement-sans-projet-mediateur.md"
@@ -1879,6 +1965,7 @@ mod tests {
             suggest_export_filename(
                 &make(
                     "mediateur",
+                    false,
                     "Quels laboratoires travaillent sur l'IA à l'UT ?",
                     Some("Évaluation écologique et IA dans les laboratoires de l'UT")
                 ),
@@ -1887,16 +1974,43 @@ mod tests {
             "saps-ut-evaluation-ecologique-ia-laboratoires-mediateur.pdf"
         );
         assert_eq!(
-            suggest_export_filename(&make("mediateur", "   ???   ", None), ExportFormat::Pdf),
+            suggest_export_filename(&make("mediateur", false, "   ???   ", None), ExportFormat::Pdf),
             "saps-ut-synthese-mediateur.pdf"
         );
         assert_eq!(
             suggest_export_filename(
-                &make("mediateur_ut", "Quelles plateformes et experts UT sur la robotique ?", None),
+                &make("mediateur_ut", false, "Quelles plateformes et experts UT sur la robotique ?", None),
                 ExportFormat::Pdf
             ),
             "saps-ut-plateformes-experts-robotique-mediateur-ut.pdf"
         );
+        assert_eq!(
+            suggest_export_filename(
+                &make("elu", true, "Quels leviers sur la gestion de l'eau ?", None),
+                ExportFormat::Pdf
+            ),
+            "saps-ut-leviers-gestion-eau-elu-etendu.pdf"
+        );
+        assert_eq!(
+            suggest_export_filename(
+                &make("mediateur_ut", true, "Quelles plateformes UT sur la robotique ?", None),
+                ExportFormat::Odt
+            ),
+            "saps-ut-plateformes-robotique-mediateur-ut-etendu.odt"
+        );
+    }
+
+    #[test]
+    fn test_export_extended_banner_pdf_and_md() {
+        let mut payload = sample_payload();
+        payload.extended = true;
+        let md = String::from_utf8(export_markdown(&payload)).unwrap();
+        assert!(md.contains("Recherche étendue (+ Toulouse Métropole"));
+        assert!(md.contains("dépassent le cadre 100 % scientifique"));
+
+        let pdf = String::from_utf8_lossy(&export_pdf(&payload).unwrap()).into_owned();
+        assert!(pdf.contains("Recherche \\351tendue"));
+        assert!(pdf.contains("hors cadre 100 % scientifique"));
     }
 
     #[test]

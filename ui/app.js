@@ -22,17 +22,17 @@ const PRESETS = {
     "Quelles unités DReV UT en SHS/ACTIHS ont des équipes et responsables mobilisables pour un projet SAPS ?"
   ],
   elu: [
-    "Quelles expertises locales sur la gestion de l'eau et les délibérations récentes ?",
-    "Quels leviers scientifiques et territoriaux pour l'adaptation climatique et les mobilités à Toulouse ?",
-    "Comment croiser les délibérations d'économie circulaire avec les laboratoires toulousains ?",
+    "Quelles expertises scientifiques locales portent sur la gestion de la ressource en eau ?",
+    "Quels leviers scientifiques pour l'adaptation climatique et les mobilités à Toulouse ?",
+    "Quelles recherches locales portent sur l'économie circulaire et la valorisation des déchets ?",
     "Quelles recherches locales portent sur la santé publique et la qualité de l'air ?"
   ]
 };
 
 const ROLE_HINTS = {
-  mediateur: "<strong>Vue Médiateur SAPS :</strong> identifie les chercheurs (IdHAL), laboratoires (RNSR/UMR), projets financés et repère les <em>« trous dans la raquette »</em> (forte recherche sans projet SAPS).",
+  mediateur: "<strong>Vue Médiateur SAPS :</strong> socle 100 % scientifique identifiant chercheurs (IdHAL), laboratoires (RNSR/UMR), projets financés et <em>« trous dans la raquette »</em> (forte recherche sans projet SAPS).",
   mediateur_ut: "<strong>Médiateur · Vision UT :</strong> croise les <strong>fiches de compétences scientifiques DReV UT</strong>, le vivier d'<strong>experts volontaires UT</strong> et HAL/scanR pour proposer équipes, responsables, plateformes techniques et chercheurs de l'Université de Toulouse.",
-  elu: "<strong>Vue Élu / Décideur :</strong> synthétise les consensus scientifiques, propose des leviers d'action publique territoriale et les croise avec les délibérations de Toulouse Métropole."
+  elu: "<strong>Vue Élu / Décideur :</strong> synthétise les consensus scientifiques locaux, les leviers d'action publique éclairés par la recherche et les limites/incertitudes (utiliser <em>Recherche étendue</em> pour inclure aussi les délibérations de Toulouse Métropole)."
 };
 
 function roleDisplayLabel(role) {
@@ -48,7 +48,7 @@ function roleShortTag(role) {
 }
 
 let currentRole = "mediateur";
-let currentAppVersion = "1.5.2";
+let currentAppVersion = "1.6.0";
 let lastRawMarkdown = "";
 let lastRagResult = null;
 let pendingDownloadUrl = "";
@@ -64,6 +64,9 @@ const collectionInput = document.getElementById("collectionInput");
 const askBtn = document.getElementById("askBtn");
 const askBtnLabel = document.getElementById("askBtnLabel");
 const spinner = document.getElementById("spinner");
+const askExtendedBtn = document.getElementById("askExtendedBtn");
+const askExtBtnLabel = document.getElementById("askExtBtnLabel");
+const spinnerExtended = document.getElementById("spinnerExtended");
 const errorBox = document.getElementById("errorBox");
 const resultCard = document.getElementById("resultCard");
 const answerBody = document.getElementById("answerBody");
@@ -230,7 +233,7 @@ function renderHistory() {
     const item = document.createElement("button");
     item.type = "button";
     item.className = "history-item";
-    item.textContent = `[${roleShortTag(entry.role)}] ${entry.question}`;
+    item.textContent = `[${roleShortTag(entry.role)}${entry.extended ? "+Métropole" : ""}] ${entry.question}`;
     item.onclick = () => {
       setRole(entry.role);
       questionInput.value = entry.question;
@@ -382,7 +385,19 @@ function displayResult(data, elapsedSec) {
   const exportStatus = document.getElementById("exportStatus");
   if (exportStatus) exportStatus.textContent = "";
   resultCard.style.display = "block";
+  const isExtended = Boolean(data.extended);
   document.getElementById("resultRoleBadge").textContent = roleDisplayLabel(data.role);
+  const scopeBadge = document.getElementById("resultScopeBadge");
+  if (scopeBadge) {
+    scopeBadge.textContent = isExtended
+      ? "⚠ Recherche étendue (+ Toulouse Métropole)"
+      : "Socle 100 % scientifique";
+    scopeBadge.className = `badge ${isExtended ? "scope-ext" : "scope-sci"}`;
+  }
+  const extAlert = document.getElementById("extendedScopeAlert");
+  if (extAlert) {
+    extAlert.style.display = isExtended ? "block" : "none";
+  }
   document.getElementById("resultCollectionBadge").textContent =
     `${data.collection_name} (id=${data.collection_id})`;
   document.getElementById("resultTiming").textContent =
@@ -399,20 +414,26 @@ function displayResult(data, elapsedSec) {
   sourcesSummary.textContent = `Sources vérifiées utilisées par Albert (${sources.length} fiches retenues après reranking)`;
   sourcesGrid.innerHTML = "";
   sources.forEach((src, idx) => {
+    const meta = src.metadata || {};
+    const isTerritorial =
+      meta.entity_type === "deliberation_territoriale" || meta.source === "Toulouse Métropole";
     const div = document.createElement("div");
-    div.className = "source-item";
+    div.className = isTerritorial ? "source-item is-territorial" : "source-item";
     const tags = document.createElement("div");
     tags.className = "source-tags";
-    const meta = src.metadata || {};
-    const addTag = (txt) => {
+    const addTag = (txt, extraClass) => {
       if (!txt && txt !== false && txt !== 0) return;
       const sp = document.createElement("span");
-      sp.className = "tag";
+      sp.className = extraClass ? `tag ${extraClass}` : "tag";
       sp.textContent = txt;
       tags.appendChild(sp);
     };
     addTag(`#${idx + 1}`);
-    if (meta.entity_type) addTag(meta.entity_type);
+    if (isTerritorial) {
+      addTag("Toulouse Métropole · hors socle 100 % scientifique", "tag-territorial");
+    } else if (meta.entity_type) {
+      addTag(meta.entity_type);
+    }
     if (meta.rnsr) addTag(`RNSR: ${meta.rnsr}`);
     if (meta.id_hal) addTag(`IdHAL: ${meta.id_hal}`);
     if (meta.reference) addTag(meta.reference);
@@ -428,9 +449,13 @@ function displayResult(data, elapsedSec) {
   });
 }
 
-async function runQuery() {
+async function runQuery(extended = false) {
   const invoke = getTauriInvoke();
-  const question = questionInput.value.trim();
+  let question = questionInput.value.trim();
+  if (!question && extended && lastRagResult && lastRagResult.question) {
+    question = lastRagResult.question.trim();
+    questionInput.value = question;
+  }
   const collection = collectionInput.value.trim() || "SAPS Toulouse";
   if (!question) {
     questionInput.focus();
@@ -439,8 +464,14 @@ async function runQuery() {
 
   errorBox.style.display = "none";
   askBtn.disabled = true;
-  spinner.style.display = "inline-block";
-  askBtnLabel.textContent = "Recherche & synthèse Albert…";
+  if (askExtendedBtn) askExtendedBtn.disabled = true;
+  if (extended && spinnerExtended && askExtBtnLabel) {
+    spinnerExtended.style.display = "inline-block";
+    askExtBtnLabel.textContent = "Recherche étendue en cours…";
+  } else {
+    spinner.style.display = "inline-block";
+    askBtnLabel.textContent = "Recherche & audit Albert…";
+  }
   const t0 = performance.now();
 
   try {
@@ -449,6 +480,7 @@ async function runQuery() {
       data = await invoke("ask_albert", {
         question,
         role: currentRole,
+        extended,
         collection,
         apiKey: apiKeyInput.value.trim() || null
       });
@@ -456,7 +488,7 @@ async function runQuery() {
       const resp = await fetch("/api/ask", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question, role: currentRole, collection })
+        body: JSON.stringify({ question, role: currentRole, collection, extended })
       });
       data = await resp.json();
       if (!resp.ok) {
@@ -466,7 +498,7 @@ async function runQuery() {
     const elapsed = (performance.now() - t0) / 1000;
     displayResult(data, elapsed);
 
-    history.unshift({ role: currentRole, question, result: data });
+    history.unshift({ role: currentRole, extended, question, result: data });
     if (history.length > 6) history.pop();
     localStorage.setItem("saps_ut_history", JSON.stringify(history));
     renderHistory();
@@ -475,16 +507,22 @@ async function runQuery() {
     errorBox.style.display = "block";
   } finally {
     askBtn.disabled = false;
+    if (askExtendedBtn) askExtendedBtn.disabled = false;
     spinner.style.display = "none";
-    askBtnLabel.textContent = "Interroger Albert";
+    askBtnLabel.textContent = "Interroger Albert (100 % scientifique)";
+    if (spinnerExtended) spinnerExtended.style.display = "none";
+    if (askExtBtnLabel) askExtBtnLabel.textContent = "Recherche étendue (+ Toulouse Métropole)";
   }
 }
 
-askBtn.addEventListener("click", runQuery);
+askBtn.addEventListener("click", () => runQuery(false));
+if (askExtendedBtn) {
+  askExtendedBtn.addEventListener("click", () => runQuery(true));
+}
 questionInput.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
     e.preventDefault();
-    runQuery();
+    runQuery(false);
   }
 });
 
@@ -525,6 +563,7 @@ async function exportDocument(format, btn) {
           role: lastRagResult.role,
           collection_name: lastRagResult.collection_name,
           collection_id: lastRagResult.collection_id,
+          extended: Boolean(lastRagResult.extended),
           question: lastRagResult.question,
           title: lastRagResult.title || null,
           answer: lastRagResult.answer,
@@ -539,7 +578,8 @@ async function exportDocument(format, btn) {
       const cd = resp.headers.get("Content-Disposition") || "";
       const match = cd.match(/filename="([^"]+)"/i);
       const roleSuffix = (lastRagResult.role === "elu") ? "elu" : (lastRagResult.role === "mediateur_ut") ? "mediateur-ut" : "mediateur";
-      const filename = match ? match[1] : `saps-ut-synthese-${roleSuffix}.${format}`;
+      const extSuffix = lastRagResult.extended ? "-etendu" : "";
+      const filename = match ? match[1] : `saps-ut-synthese-${roleSuffix}${extSuffix}.${format}`;
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;

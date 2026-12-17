@@ -80,10 +80,13 @@ export ALBERT_API_KEY="votre_jeton_bearer_proconnect"
 # Indexation dans Albert API
 ./target/release/saps_harvester push-albert --collection "SAPS Toulouse" --replace
 
-# Interrogation RAG directe en CLI
-./target/release/saps_harvester ask --role elu "Quelles expertises locales sur la gestion de l'eau ?"
+# Interrogation RAG directe en CLI (socle 100 % scientifique par défaut)
+./target/release/saps_harvester ask --role elu "Quelles expertises scientifiques sur la gestion de l'eau ?"
 ./target/release/saps_harvester ask --role mediateur "Quels laboratoires travaillent sur l'IA à l'UT ?"
-./target/release/saps_harvester ask --role mediateur_ut "Quelles équipes, plateformes et experts UT sur la transition écologique ?"
+./target/release/saps_harvester ask --role mediateur_ut "Quelles équipes, chercheurs et plateformes UT sur la transition écologique ?"
+
+# Recherche étendue incluant aussi les délibérations administratives de Toulouse Métropole
+./target/release/saps_harvester ask --role elu --extended "Quels leviers locaux et délibérations sur la mobilité et le climat ?"
 ```
 
 ### 3. Serveur Web local (`serve` / `serve_albert.sh`)

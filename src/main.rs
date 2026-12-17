@@ -1,6 +1,6 @@
 use anyhow::{anyhow, Context, Result};
 use saps_harvester::albert::{
-    ask_albert, push_to_albert, DEFAULT_COLLECTION_NAME,
+    ask_albert_with_scope, push_to_albert, DEFAULT_COLLECTION_NAME,
 };
 use saps_harvester::harvester::{build_http_client, run_harvest, run_harvest_with_ut_url};
 use saps_harvester::server::serve_web_ui;
@@ -36,8 +36,9 @@ USAGE:
         --collection <NOM>   Nom de la collection Albert (défaut: "SAPS Toulouse")
         --replace            Supprime les documents existants de la collection avant réimport
 
-  saps_harvester ask --role <elu|mediateur|mediateur_ut> [--collection <NOM>] "<QUESTION>"
-      Interroge Albert (hybrid search -> openweight-rerank -> openweight-large).
+  saps_harvester ask --role <elu|mediateur|mediateur_ut> [--extended] [--collection <NOM>] "<QUESTION>"
+      Interroge Albert sur le socle 100 % scientifique par défaut (ou inclut
+      les délibérations Toulouse Métropole avec --extended / --etendu).
 
   saps_harvester serve [--port <PORT>] [--collection <NOM>]
       Démarre une interface Web HTML locale (défaut: http://127.0.0.1:8080)
@@ -157,6 +158,7 @@ async fn main() -> Result<()> {
         "ask" => {
             let mut collection = DEFAULT_COLLECTION_NAME.to_string();
             let mut role = "mediateur".to_string();
+            let mut extended = false;
             let mut question_parts = Vec::new();
             let mut i = 1usize;
             while i < args.len() {
@@ -175,6 +177,7 @@ async fn main() -> Result<()> {
                             .ok_or_else(|| anyhow!("Valeur manquante après --role"))?
                             .clone();
                     }
+                    "--extended" | "--etendu" => extended = true,
                     other => question_parts.push(other.to_string()),
                 }
                 i += 1;
@@ -182,10 +185,10 @@ async fn main() -> Result<()> {
             let question = question_parts.join(" ");
             if question.trim().is_empty() {
                 return Err(anyhow!(
-                    "Question manquante. Ex: saps_harvester ask --role elu \"Quels leviers sur la ressource en eau ?\""
+                    "Question manquante. Ex: saps_harvester ask --role elu \"Quels leviers scientifiques sur la ressource en eau ?\""
                 ));
             }
-            ask_albert(&client, &collection, &role, &question).await
+            ask_albert_with_scope(&client, &collection, &role, &question, extended).await
         }
         "serve" => {
             let mut port: u16 = 8080;
