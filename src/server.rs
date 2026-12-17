@@ -1,4 +1,6 @@
-use crate::albert::{get_collection_status, query_albert_rag_with_scope};
+use crate::albert::{
+    get_collection_status, query_albert_rag_with_progress, query_albert_rag_with_scope,
+};
 use crate::export::{
     export_markdown, export_odt, export_pdf, suggest_export_filename, ExportFormat, ExportPayload,
 };
@@ -296,6 +298,75 @@ async fn handle_connection(
                         &err,
                     )
                     .await?;
+                }
+            }
+        }
+        ("POST", "/api/ask-stream") => {
+            let req: AskRequest = match serde_json::from_slice(&body) {
+                Ok(r) => r,
+                Err(e) => {
+                    let err = serde_json::to_vec(&json!({ "error": format!("JSON invalide: {}", e) }))?;
+                    write_http_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", &err).await?;
+                    return Ok(());
+                }
+            };
+            let question = req.question.trim().to_string();
+            if question.is_empty() {
+                let err = serde_json::to_vec(&json!({ "error": "La question ne peut pas être vide." }))?;
+                write_http_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", &err).await?;
+                return Ok(());
+            }
+
+            let role = req.role.as_deref().unwrap_or("mediateur").to_string();
+            let collection = req
+                .collection
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| default_collection.clone());
+            let extended = req.extended.unwrap_or(false);
+
+            let header = "HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson; charset=utf-8\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+            stream.write_all(header.as_bytes()).await?;
+            stream.flush().await?;
+
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+            let client_task = client.clone();
+            tokio::spawn(async move {
+                let tx_prog = tx.clone();
+                let res = query_albert_rag_with_progress(
+                    &client_task,
+                    &collection,
+                    &role,
+                    &question,
+                    extended,
+                    None,
+                    None,
+                    |percent, stage| {
+                        let line = json!({
+                            "type": "progress",
+                            "percent": percent,
+                            "stage": stage
+                        })
+                        .to_string();
+                        let _ = tx_prog.send(line);
+                    },
+                )
+                .await;
+                let final_line = match res {
+                    Ok(data) => json!({ "type": "result", "data": data }).to_string(),
+                    Err(e) => json!({ "type": "error", "error": e.to_string() }).to_string(),
+                };
+                let _ = tx.send(final_line);
+            });
+
+            while let Some(line) = rx.recv().await {
+                if stream.write_all(line.as_bytes()).await.is_err()
+                    || stream.write_all(b"\n").await.is_err()
+                    || stream.flush().await.is_err()
+                {
+                    break;
                 }
             }
         }

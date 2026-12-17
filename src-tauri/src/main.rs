@@ -1,8 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use saps_harvester::albert::{
-    get_collection_status_with_auth, push_to_albert_with_auth, query_albert_rag_with_options,
-    AlbertCollectionStatus, AlbertRagResult, DEFAULT_COLLECTION_NAME,
+    get_collection_status_with_auth, push_to_albert_with_auth, query_albert_rag_with_progress,
+    AlbertCollectionStatus, AlbertRagResult, RagProgress, DEFAULT_COLLECTION_NAME,
 };
 use saps_harvester::export::{
     export_markdown, export_odt, export_pdf, suggest_export_filename, ExportFormat, ExportPayload,
@@ -19,7 +19,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Mutex;
-use tauri::{AppHandle, Manager, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -232,6 +232,7 @@ async fn check_status(
 
 #[tauri::command]
 async fn ask_albert(
+    app: AppHandle,
     question: String,
     role: String,
     extended: Option<bool>,
@@ -254,7 +255,7 @@ async fn ask_albert(
         });
     let key = effective_api_key(api_key.as_deref(), &state);
 
-    query_albert_rag_with_options(
+    query_albert_rag_with_progress(
         &state.client,
         &col,
         &role,
@@ -262,6 +263,15 @@ async fn ask_albert(
         extended.unwrap_or(false),
         key.as_deref(),
         None,
+        |percent, stage| {
+            let _ = app.emit(
+                "rag-progress",
+                RagProgress {
+                    percent,
+                    stage: stage.to_string(),
+                },
+            );
+        },
     )
     .await
     .map_err(|e| e.to_string())

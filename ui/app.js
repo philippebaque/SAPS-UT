@@ -8,6 +8,13 @@ function getTauriInvoke() {
   return null;
 }
 
+function getTauriEventListen() {
+  if (window.__TAURI__ && window.__TAURI__.event && window.__TAURI__.event.listen) {
+    return window.__TAURI__.event.listen;
+  }
+  return null;
+}
+
 const PRESETS = {
   mediateur: [
     "Quels laboratoires travaillent sur l'IA à l'UT ?",
@@ -48,7 +55,7 @@ function roleShortTag(role) {
 }
 
 let currentRole = "mediateur";
-let currentAppVersion = "1.6.2";
+let currentAppVersion = "1.6.3";
 let lastRawMarkdown = "";
 let lastRagResult = null;
 let pendingDownloadUrl = "";
@@ -67,6 +74,10 @@ const spinner = document.getElementById("spinner");
 const askExtendedBtn = document.getElementById("askExtendedBtn");
 const askExtBtnLabel = document.getElementById("askExtBtnLabel");
 const spinnerExtended = document.getElementById("spinnerExtended");
+const queryProgressWrap = document.getElementById("queryProgressWrap");
+const queryProgressStage = document.getElementById("queryProgressStage");
+const queryProgressStats = document.getElementById("queryProgressStats");
+const queryProgressFill = document.getElementById("queryProgressFill");
 const errorBox = document.getElementById("errorBox");
 const resultCard = document.getElementById("resultCard");
 const answerBody = document.getElementById("answerBody");
@@ -449,8 +460,80 @@ function displayResult(data, elapsedSec) {
   });
 }
 
+function createProgressController(extended, t0) {
+  let displayed = 4;
+  let stageCap = 14;
+  let stageLabel = "Initialisation de la recherche…";
+  let timerId = null;
+
+  const nextCapFor = (pct) => {
+    if (pct < 15) return 14;
+    if (pct < 24) return 23;
+    if (pct < 36) return 35;
+    if (pct < 50) return 49;
+    if (pct < 80) return 78;
+    if (pct < 95) return 94;
+    if (pct < 100) return 99;
+    return 100;
+  };
+
+  const render = () => {
+    const elapsedSec = (performance.now() - t0) / 1000;
+    const pctInt = Math.min(100, Math.max(0, Math.round(displayed)));
+    if (queryProgressStage) queryProgressStage.textContent = stageLabel;
+    if (queryProgressStats) queryProgressStats.textContent = `${pctInt} % · ${elapsedSec.toFixed(1)} s`;
+    if (queryProgressFill) queryProgressFill.style.width = `${pctInt}%`;
+  };
+
+  if (queryProgressWrap) {
+    queryProgressWrap.classList.add("active");
+    queryProgressWrap.classList.toggle("is-extended", Boolean(extended));
+  }
+  render();
+
+  timerId = setInterval(() => {
+    if (displayed < stageCap) {
+      // Progression douce dans la tranche de l'étape active pendant les appels longs à Albert
+      displayed = Math.min(stageCap, displayed + Math.max(0.25, (stageCap - displayed) * 0.06));
+    }
+    render();
+  }, 200);
+
+  return {
+    update(percent, stage) {
+      if (typeof percent === "number" && Number.isFinite(percent)) {
+        displayed = Math.max(displayed, Math.min(100, percent));
+        stageCap = nextCapFor(percent);
+      }
+      if (stage) {
+        stageLabel = stage;
+      }
+      render();
+    },
+    stop(success) {
+      if (timerId) {
+        clearInterval(timerId);
+        timerId = null;
+      }
+      if (success) {
+        displayed = 100;
+        stageLabel = "Synthèse prête";
+        render();
+        setTimeout(() => {
+          if (queryProgressWrap && !askBtn.disabled) {
+            queryProgressWrap.classList.remove("active");
+          }
+        }, 550);
+      } else if (queryProgressWrap) {
+        queryProgressWrap.classList.remove("active");
+      }
+    }
+  };
+}
+
 async function runQuery(extended = false) {
   const invoke = getTauriInvoke();
+  const listen = getTauriEventListen();
   let question = questionInput.value.trim();
   if (!question && extended && lastRagResult && lastRagResult.question) {
     question = lastRagResult.question.trim();
@@ -470,13 +553,25 @@ async function runQuery(extended = false) {
     askExtBtnLabel.textContent = "Recherche étendue en cours…";
   } else {
     spinner.style.display = "inline-block";
-    askBtnLabel.textContent = "Recherche & audit Albert…";
+    askBtnLabel.textContent = "Recherche en cours…";
   }
   const t0 = performance.now();
+  const progress = createProgressController(extended, t0);
+  let unlistenProgress = null;
+  let ok = false;
 
   try {
     let data;
     if (invoke) {
+      if (listen) {
+        try {
+          unlistenProgress = await listen("rag-progress", (ev) => {
+            if (ev && ev.payload) {
+              progress.update(ev.payload.percent, ev.payload.stage);
+            }
+          });
+        } catch (_) {}
+      }
       data = await invoke("ask_albert", {
         question,
         role: currentRole,
@@ -485,17 +580,53 @@ async function runQuery(extended = false) {
         apiKey: apiKeyInput.value.trim() || null
       });
     } else {
-      const resp = await fetch("/api/ask", {
+      const resp = await fetch("/api/ask-stream", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ question, role: currentRole, collection, extended })
       });
-      data = await resp.json();
       if (!resp.ok) {
-        throw new Error(data.error || `Erreur HTTP ${resp.status}`);
+        let errMsg = `Erreur HTTP ${resp.status}`;
+        try {
+          const errObj = await resp.json();
+          if (errObj.error) errMsg = errObj.error;
+        } catch (_) {}
+        throw new Error(errMsg);
+      }
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buf = "";
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        let nl;
+        while ((nl = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (!line) continue;
+          const evt = JSON.parse(line);
+          if (evt.type === "progress") {
+            progress.update(evt.percent, evt.stage);
+          } else if (evt.type === "result") {
+            data = evt.data;
+          } else if (evt.type === "error") {
+            throw new Error(evt.error || "Erreur Albert API");
+          }
+        }
+      }
+      if (buf.trim()) {
+        const evt = JSON.parse(buf.trim());
+        if (evt.type === "result") data = evt.data;
+        else if (evt.type === "error") throw new Error(evt.error || "Erreur Albert API");
+      }
+      if (!data) {
+        throw new Error("Réponse incomplète du serveur");
       }
     }
     const elapsed = (performance.now() - t0) / 1000;
+    ok = true;
+    progress.stop(true);
     displayResult(data, elapsed);
 
     history.unshift({ role: currentRole, extended, question, result: data });
@@ -503,9 +634,16 @@ async function runQuery(extended = false) {
     localStorage.setItem("saps_ut_history", JSON.stringify(history));
     renderHistory();
   } catch (err) {
+    progress.stop(false);
     errorBox.textContent = `Erreur : ${typeof err === "string" ? err : err.message}`;
     errorBox.style.display = "block";
   } finally {
+    if (typeof unlistenProgress === "function") {
+      try { unlistenProgress(); } catch (_) {}
+    }
+    if (!ok) {
+      progress.stop(false);
+    }
     askBtn.disabled = false;
     if (askExtendedBtn) askExtendedBtn.disabled = false;
     spinner.style.display = "none";

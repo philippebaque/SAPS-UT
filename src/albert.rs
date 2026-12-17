@@ -552,6 +552,12 @@ pub struct AlbertSource {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct RagProgress {
+    pub percent: u8,
+    pub stage: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct AlbertRagResult {
     pub collection_id: i64,
     pub collection_name: String,
@@ -695,6 +701,34 @@ pub async fn query_albert_rag_with_options(
     api_key_override: Option<&str>,
     base_url_override: Option<&str>,
 ) -> Result<AlbertRagResult> {
+    query_albert_rag_with_progress(
+        client,
+        collection_name,
+        role,
+        question,
+        extended,
+        api_key_override,
+        base_url_override,
+        |_, _| {},
+    )
+    .await
+}
+
+/// Variante de `query_albert_rag_with_options` notifiant la progression réelle à chaque étape.
+pub async fn query_albert_rag_with_progress<F>(
+    client: &Client,
+    collection_name: &str,
+    role: &str,
+    question: &str,
+    extended: bool,
+    api_key_override: Option<&str>,
+    base_url_override: Option<&str>,
+    mut on_progress: F,
+) -> Result<AlbertRagResult>
+where
+    F: FnMut(u8, &str),
+{
+    on_progress(5, "Connexion à la collection Albert…");
     let (api_key, base_url) = resolve_auth(api_key_override, base_url_override)?;
     let collection_id = find_existing_collection(client, &base_url, &api_key, collection_name)
         .await?
@@ -724,6 +758,7 @@ pub async fn query_albert_rag_with_options(
         base_prompt.to_string()
     };
 
+    on_progress(15, "Recherche hybride dans le socle scientifique…");
     // Retry court si l'indexation asynchrone d'Albert vient tout juste de se terminer
     let mut candidates = Vec::new();
     for attempt in 0..3 {
@@ -780,6 +815,7 @@ pub async fn query_albert_rag_with_options(
     }
 
     if is_ut_vision {
+        on_progress(24, "Complément fiches DReV & vivier d'experts UT…");
         let mut seen: std::collections::HashSet<String> = candidates
             .iter()
             .map(|(c, _)| c.chars().take(180).collect())
@@ -859,6 +895,7 @@ pub async fn query_albert_rag_with_options(
     }
 
     if extended {
+        on_progress(28, "Recherche des délibérations Toulouse Métropole…");
         let mut seen: std::collections::HashSet<String> = candidates
             .iter()
             .map(|(c, _)| c.chars().take(180).collect())
@@ -903,6 +940,7 @@ pub async fn query_albert_rag_with_options(
     }
 
     let top_n = 10usize;
+    on_progress(36, "Réordonnancement sémantique des sources (rerank)…");
     let docs_for_rerank: Vec<String> = candidates.iter().map(|(c, _)| c.clone()).collect();
     let rerank_res = client
         .post(format!("{}/rerank", base_url))
@@ -1024,6 +1062,7 @@ pub async fn query_albert_rag_with_options(
         .collect::<Vec<_>>()
         .join("\n\n");
 
+    on_progress(50, "Rédaction de la synthèse sourcée (Albert openweight-large)…");
     let chat_resp: Value = client
         .post(format!("{}/chat/completions", base_url))
         .bearer_auth(&api_key)
@@ -1054,6 +1093,7 @@ pub async fn query_albert_rag_with_options(
         .unwrap_or("(Réponse vide)")
         .to_string();
 
+    on_progress(80, "Audit anti-hallucination & titrage intelligent…");
     // Passe 2 (parallèle au titrage) : auto-vérification factuelle sur les extraits vérifiés
     let (title, verified_answer) = tokio::join!(
         generate_smart_title_with_auth(client, &base_url, &api_key, question),
@@ -1067,6 +1107,7 @@ pub async fn query_albert_rag_with_options(
         )
     );
 
+    on_progress(95, "Contrôle des réserves & mise en forme…");
     let answer = apply_deterministic_rag_guards(&verified_answer, &selected, extended);
 
     let sources = selected
@@ -1074,6 +1115,7 @@ pub async fn query_albert_rag_with_options(
         .map(|(content, metadata)| AlbertSource { content, metadata })
         .collect();
 
+    on_progress(100, "Synthèse prête");
     Ok(AlbertRagResult {
         collection_id,
         collection_name: collection_name.to_string(),
