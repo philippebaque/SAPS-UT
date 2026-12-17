@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Aide — SAPS-UT v1.8.1 (Université de Toulouse)</title>
+  <title>Aide — SAPS-UT v1.8.2 (Université de Toulouse)</title>
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -13,7 +13,7 @@
       <div class="header-left">
         <img src="favicon.svg" alt="SAPS-UT" class="brand-logo">
         <div class="brand">
-          <h1>Aide · SAPS-UT <span class="ver-badge">v1.8.1</span></h1>
+          <h1>Aide · SAPS-UT <span class="ver-badge">v1.8.2</span></h1>
           <p>Objectifs, mode d'emploi et gestion de votre clé Albert API</p>
         </div>
       </div>
@@ -95,7 +95,7 @@
             <li><strong>Périmètre cloisonné par défaut :</strong> les délibérations de Toulouse Métropole sont indexées dans une collection dédiée (<code>&lt;collection&gt; · Métropole</code>) et totalement exclues du socle <strong>100 % scientifique</strong> ; elles ne sont consultées que sur clic volontaire sur <em>Recherche étendue (+ Toulouse Métropole)</em>, avec bandeau d'avertissement et suffixe <code>-etendu</code> sur les exports.</li>
             <li><strong>Recherche hybride parallèle, découpage sans troncature &amp; score <code>openweight-rerank</code> :</strong> les fiches HAL et DReV longues sont découpées en blocs logiques sans troncature, un pool pré-équilibré (jusqu'à 45 candidats) est réordonnancé par <code>openweight-rerank</code> avec plancher <code>1 %</code> sur les quotas (<code>4 DReV + 3 HAL + 3 UT-EXP</code> en Vision UT, exclusion du bruit à <code>0 %</code> sous <code>0,5 %</code>) et une <strong>abstention préventive</strong> sous <code>1,5 %</code>.</li>
             <li><strong>Génération ancrée à faible température (<code>0,05</code>) &amp; citations cliquables :</strong> le modèle principal (<code>openweight-large</code>) ancre ses affirmations avec des puces cliquables <code>[Source N]</code> (sans inventer de livrable opérationnel absent des sources et en séparant chercheurs confirmés vs pistes HAL à confirmer), et un <strong>Carnet de contacts</strong> répertorie en fin de synthèse et d'exports les personnes citées avec leurs coordonnées et liens <code>IdHAL</code> vérifiés.</li>
-            <li><strong>Seconde passe d'audit rapide (<code>openweight-medium</code>, température <code>0,0</code>) :</strong> l'audit valide immédiatement par <code>AUDIT_OK</code> ou corrige le brouillon (délai borné à 48 s, relance uniquement sur échec rapide &lt; 8 s pour éviter toute double attente) et affiche un statut explicite sur chaque réponse et dans les exports.</li>
+            <li><strong>Seconde passe d'audit rapide (<code>openweight-medium</code>, température <code>0,0</code>) :</strong> l'audit reçoit un condensé compacté (~12 000 car.) pour répondre rapidement (<code>AUDIT_OK</code> ou correction ciblée) dans un délai maximal de 85 s (relance uniquement sur échec rapide &lt; 8 s pour éviter toute double attente), complété par un contrôle déterministe des colonnes <code>Pôle UT</code> (zéro recopie <code>H-SHS</code> / correction <code>MST21</code> → <code>MST2I</code>).</li>
             <li><strong>Contrôle algorithmique &amp; boucle qualité :</strong> vérification par expressions régulières des codes <code>RNSR</code>, <code>UMR</code>, <code>UT-EXP-xxx</code>, <code>DEL-...</code>, montants et chercheurs titrés (<code>Pr.</code>/<code>Dr.</code>) face aux extraits, détection DReV <em>« Non validée par l'unité »</em>, alerte de fraîcheur du corpus (&gt; 30 jours), retour qualité local (<code>👍/👎</code>) et reprise de ces garanties + liens cliquables dans les exports (PDF, ODT, Markdown).</li>
           </ol>
           <p style="margin-top:10px;"><strong>Comment interpréter les badges de contrôle affichés sur une synthèse :</strong></p>
@@ -113,7 +113,7 @@
               </tr>
               <tr>
                 <td><strong>⚠ Repli contrôle algorithmique</strong> (jaune)</td>
-                <td>La synthèse principale (<code>openweight-large</code> à <code>0,05</code> sur les extraits <code>rerank</code>) est bien exploitable, mais la relecture par le second modèle (<code>openweight-medium</code>) n'a pas abouti dans le délai imparti (48 s ou erreur transitoire, repli rapide sans double attente). <strong>Les garde-fous algorithmiques restent pleinement actifs</strong> (contrôle regex des codes <code>RNSR</code>, <code>UMR</code>, <code>UT-EXP</code>, <code>DEL</code>, montants et réserves DReV) ; le badge jaune vous invite simplement par transparence à vérifier un point précis via les puces cliquables <code>[Source N]</code>.</td>
+                <td>La synthèse principale (<code>openweight-large</code> à <code>0,05</code> sur les extraits <code>rerank</code>) est bien exploitable, mais la relecture par le second modèle (<code>openweight-medium</code>) n'a pas abouti dans le délai imparti (85 s sur contexte compacté ou erreur transitoire, repli rapide sans double attente). <strong>Les garde-fous algorithmiques restent pleinement actifs</strong> (contrôle regex des codes <code>RNSR</code>, <code>UMR</code>, <code>UT-EXP</code>, <code>DEL</code>, montants, colonnes <code>Pôle UT</code> et réserves DReV) ; le badge jaune vous invite simplement par transparence à vérifier un point précis via les puces cliquables <code>[Source N]</code>.</td>
               </tr>
               <tr>
                 <td><strong>⚠ Abstention préventive</strong> (jaune)</td>
@@ -139,7 +139,7 @@
       </div>
       <div class="about-bar">
         <span><strong>Auteur :</strong> Philippe BAQUÉ (<a href="mailto:philippe@baque.fr">philippe@baque.fr</a>)</span>
-        <span><strong>Version :</strong> 1.8.1 (17 décembre 2026)</span>
+        <span><strong>Version :</strong> 1.8.2 (17 décembre 2026)</span>
         <span><strong>Copyright :</strong> © 2026 Philippe BAQUÉ</span>
       </div>
     </section>

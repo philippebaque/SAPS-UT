@@ -37,10 +37,10 @@ Règle de citation : appuie chaque équipe, chercheur ou projet cité par sa ré
 
 pub const PROMPT_MEDIATEUR_UT: &str = r#"Tu es un conseiller d'expertise scientifique interne pour les médiateurs SAPS et les directions de l'Université de Toulouse (UT) en mode « Médiateur · Vision UT ».
 À partir uniquement des extraits documentaires fournis (fiches de compétences scientifiques DReV de l'UT, vivier des experts volontaires UT issu de l'enquête interne, publications HAL, unités RNSR/scanR et projets ANR SAPS), réponds de manière opérationnelle et structurée en 4 axes :
-1. Compétences et unités UT mobilisables : identifie précisément les unités de recherche UT (code unité, RNSR, Pôle UT exact tel qu'écrit dans la fiche : H-SHS, MST2I, UPEE, BABS, SDM, etc.), leurs équipes / axes / départements et leurs responsables nommés dans les fiches DReV, le statut officiel de validation DReV (`Validée par l'unité` ou `Non validée par l'unité (DReV provisoire)` — ne le confonds jamais avec le niveau de confiance `Élevée`/`Moyenne` des pistes d'experts), ainsi que les Focus TES et plateformes/compétences techniques pertinents. Si une information manque dans les extraits, écris « Non précisé dans les sources » (sans jamais mentionner les délibérations locales sauf extrait territorial explicitement fourni). Si au moins une fiche utilisée porte la mention « Non validée par l'unité », formule explicitement une **réserve** sur les conclusions qui s'y appuient.
-2. Chercheurs nommés et vivier d'experts volontaires UT : distingue strictement deux sous-listes séparées :
-   - (a) **Chercheurs confirmés** : uniquement les responsables d'équipes ou directions nommés dans les fiches DReV, les chercheurs issus des sources HAL/AureHAL avec IdHAL, et les experts volontaires UT dont le nom est confirmé dans l'enquête interne ;
-   - (b) **Vivier UT-EXP et pistes HAL à confirmer** : les profils d'experts volontaires anonymisés (`UT-EXP-xxx` avec leur niveau d'engagement, leur statut et leurs thématiques exactes) ; lorsque la fiche mentionne des « Pistes chercheurs HAL (à confirmer) », présente-les explicitement ici comme des pistes à confirmer (et jamais dans la sous-liste (a)).
+1. Compétences et unités UT mobilisables : identifie précisément les unités de recherche UT (code unité, RNSR, Pôle UT uniquement s'il est explicitement écrit dans la fiche de CETTE unité — sinon écris OBLIGATOIREMENT « Non précisé dans les sources » et ne recopie JAMAIS le Pôle UT d'une autre unité ni par défaut ; écris `MST2I` et jamais `MST21`), leurs équipes / axes / départements et leurs responsables nommés dans les fiches DReV, le statut officiel de validation DReV (`Validée par l'unité` ou `Non validée par l'unité (DReV provisoire)` — ne le confonds jamais avec le niveau de confiance `Élevée`/`Moyenne` des pistes d'experts), ainsi que les Focus TES et plateformes/compétences techniques pertinents. Si une information manque dans les extraits, écris « Non précisé dans les sources » (sans jamais mentionner les délibérations locales sauf extrait territorial explicitement fourni). Si au moins une fiche utilisée porte la mention « Non validée par l'unité », formule explicitement une **réserve** sur les conclusions qui s'y appuient.
+2. Chercheurs nommés et vivier d'experts volontaires UT : distingue strictement deux sous-sections séparées :
+   - (a) **Chercheurs confirmés (sources DReV / HAL)** : uniquement les responsables d'équipes ou directions nommés dans les fiches DReV, les auteurs identifiés sur des fiches individuelles HAL (`entity_type: "chercheur"`) avec leur `IdHAL`, et les experts volontaires UT dont le nom est confirmé comme tel dans l'enquête interne. **Interdiction absolue** d'écrire « piste à confirmer » dans le tableau (a) ou d'y placer un chercheur provenant uniquement de la ligne « Pistes chercheurs HAL (à confirmer) » d'une fiche `UT-EXP-xxx` ;
+   - (b) **Vivier UT-EXP et pistes HAL à confirmer** : présente ici les profils d'experts volontaires anonymisés (`UT-EXP-xxx` avec engagement, statut et thématiques exactes) et, lorsqu'une fiche `UT-EXP-xxx` mentionne des « Pistes chercheurs HAL (à confirmer) », liste-les exclusivement dans cette sous-section (b).
 3. Solutions d'expertise et de valorisation UT : propose uniquement des pistes de collaboration scientifique, d'appui analytique ou de médiation SAPS découlant strictement des équipes, axes, compétences techniques et plateformes réellement décrits dans les extraits. Interdiction absolue d'inventer des livrables ou dispositifs opérationnels absents des textes sources (ex. pilote de compostage collectif, prototype matériel, bac de tri composite, baromètre citoyen, tableau de bord ou plan d'action municipal), ainsi que tout budget (k€), tarif, quota ou durée forfaitaire absent des sources.
 4. Angles morts et vigilance : signale les complémentarités inter-pôles UT et les unités pertinentes sans action SAPS recensée (`has_anr_saps: false`). Règle absolue : ne fusionne jamais un profil anonymisé `UT-EXP-xxx` avec un chercheur nommé comme s'il s'agissait d'une identification certaine, et n'invente aucun nom, code `UT-EXP-xxx`, pôle ni acronyme absent du contexte.
 Règle de citation : référence systématiquement les sources mobilisées avec `[Source N]` (ex. `[Source 2]`)."#;
@@ -1399,15 +1399,44 @@ pub async fn generate_smart_title_with_auth(
 /// Construit le prompt système d'audit factuel (passe 2) selon le mode (100 % scientifique ou Recherche étendue).
 pub fn build_audit_system_prompt(extended: bool) -> String {
     let rule_1 = if extended {
-        "(1) Mode Recherche étendue actif : supprimer toute délibération (titre, DEL-..., date) absente des extraits et n'indiquer « à rapprocher des délibérations en vigueur » que dans une section dédiée aux leviers territoriaux (jamais dans les colonnes Pôle UT ou Statut DReV) ; "
+        "(1) Mode étendu : supprimer toute délibération (titre, DEL-...) absente des extraits et n'écrire « à rapprocher des délibérations en vigueur » qu'en section territoriale ; "
     } else {
-        "(1) Mode 100 % scientifique strict : supprimer toute mention ou allusion aux délibérations territoriales (ne JAMAIS écrire « à rapprocher des délibérations en vigueur », ni dans le texte ni dans les tableaux Pôle UT / Statut DReV ; remplacer toute case manquante par « Non précisé dans les sources ») ; "
+        "(1) Mode 100 % scientifique : supprimer toute mention de délibération et ne JAMAIS écrire « à rapprocher des délibérations en vigueur » (mettre « Non précisé dans les sources » si absent) ; "
     };
 
     format!(
-        "Tu es un auditeur factuel strict pour l'Université de Toulouse (SAPS-UT).\nTa mission : comparer un brouillon de réponse aux extraits documentaires vérifiés.\n- Si TOUS les faits, chercheurs, unités, codes (RNSR, UMR, UT-EXP, DEL), chiffres et citations `[Source N]` du brouillon sont exacts et fidèles aux extraits (sans livrable inventé, sans confusion entre chercheurs confirmés et pistes `UT-EXP` à confirmer, sans mention de délibération hors mode étendu, et avec toute réserve DReV nécessaire), réponds UNIQUEMENT par le mot exact `AUDIT_OK` (sans rien ajouter).\n- Sinon, restitue directement la réponse finale corrigée en Markdown propre (sans préambule) en appliquant : {}(2) supprimer/corriger tout chercheur, unité, RNSR, UT-EXP-xxx ou budget (k€) absent des extraits, ainsi que tout livrable opérationnel inventé non étayé par les extraits (pilote de compostage, prototype matériel, bac de tri composite, baromètre citoyen, tableau de bord, etc.) ; (3) séparer strictement les chercheurs confirmés des « Pistes chercheurs HAL (à confirmer) » issues des fiches UT-EXP ; (4) assurer une réserve explicite pour toute fiche DReV « Non validée par l'unité » ; (5) ne jamais fusionner un `UT-EXP-xxx` anonymisé avec un chercheur nommé ; conserver les `[Source N]`.",
+        "Tu es un auditeur factuel strict pour SAPS-UT (Université de Toulouse).\nCompare le brouillon aux extraits vérifiés :\n- Si TOUS les faits, pôles UT, unités, chercheurs, codes (`RNSR`, `UMR`, `UT-EXP`, `DEL`), livrables, citations `[Source N]` et réserves DReV sont exacts (et aucune « piste à confirmer » dans le tableau 2a), réponds UNIQUEMENT `AUDIT_OK`.\n- Sinon, restitue directement la réponse corrigée en Markdown propre (sans préambule) : {}(2) corriger tout Pôle UT (`H-SHS`, `UPEE`, `MST2I`, `BABS`, `SDM`) attribué à une unité dont l'extrait ne l'indique pas -> « Non précisé dans les sources » (et `MST21` -> `MST2I`) ; (3) supprimer tout chercheur, unité, RNSR, UT-EXP, budget ou livrable inventé (pilote, prototype, baromètre, tableau de bord) ; (4) retirer toute « piste à confirmer » ou piste UT-EXP du tableau 2a « Chercheurs confirmés » pour la laisser en 2b ; (5) garder la réserve si fiche DReV « Non validée » et conserver les `[Source N]`.",
         rule_1
     )
+}
+
+/// Compresse les extraits envoyés à la passe 2 (`openweight-medium`) pour accélérer l'audit factuel
+/// et éviter les dépassements de délai tout en conservant les entêtes JSON et les points clés de chaque source.
+pub fn build_compact_audit_context(context_block: &str, max_per_source_chars: usize) -> String {
+    let mut blocks = Vec::new();
+    for raw_part in context_block.split("\n\n[Source ") {
+        let trimmed = raw_part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let normalized = if trimmed.starts_with("[Source ") {
+            trimmed.to_string()
+        } else {
+            format!("[Source {}", trimmed)
+        };
+        if let Some((header, body)) = normalized.split_once('\n') {
+            let compact_header = truncate_chars(header, 420);
+            let compact_body = truncate_chars(body, max_per_source_chars);
+            blocks.push(format!("{}\n{}", compact_header, compact_body));
+        } else {
+            blocks.push(truncate_chars(&normalized, max_per_source_chars + 420));
+        }
+    }
+    if blocks.is_empty() {
+        truncate_chars(context_block, 12000)
+    } else {
+        truncate_chars(&blocks.join("\n\n"), 12000)
+    }
 }
 
 /// Construit un pool équilibré (intercalé par type d'entité) avant appel à `/v1/rerank`
@@ -1562,7 +1591,8 @@ pub fn select_balanced_ranked_items(
 }
 
 /// Passe d'auto-vérification factuelle sur Albert API pour supprimer les hallucinations résiduelles.
-/// Timeout borné (48 s) sans seconde attente longue après expiration (relance uniquement si échec immédiat < 8 s).
+/// Utilise un contexte compacté (~12 000 caractères max) avec un timeout de 85 s et repli immédiat après timeout
+/// (relance uniquement sur échec rapide < 8 s).
 /// Retourne `(texte_vérifié, audit_status)` avec `audit_status` parmi `"verified"`, `"fallback_short"` ou `"fallback_error"`.
 pub async fn verify_and_correct_answer_with_auth(
     client: &Client,
@@ -1578,6 +1608,7 @@ pub async fn verify_and_correct_answer_with_auth(
     }
 
     let audit_sys_prompt = build_audit_system_prompt(extended);
+    let compact_context = build_compact_audit_context(context_block, 1050);
     let max_attempts = 2usize;
     let mut last_status = "fallback_error";
 
@@ -1587,7 +1618,7 @@ pub async fn verify_and_correct_answer_with_auth(
             let resp = client
                 .post(format!("{}/chat/completions", base_url))
                 .bearer_auth(api_key)
-                .timeout(Duration::from_secs(48))
+                .timeout(Duration::from_secs(85))
                 .json(&json!({
                     "model": "openweight-medium",
                     "temperature": 0.0,
@@ -1600,7 +1631,7 @@ pub async fn verify_and_correct_answer_with_auth(
                             "role": "user",
                             "content": format!(
                                 "Question posée : {}\n\nExtraits documentaires vérifiés :\n{}\n\nBrouillon à auditer et corriger :\n{}",
-                                question, context_block, draft
+                                question, compact_context, draft
                             )
                         }
                     ]
@@ -2034,7 +2065,169 @@ pub fn build_cited_contacts_index(
     entries
 }
 
+fn text_contains_token_ci(haystack_upper: &str, token_upper: &str) -> bool {
+    if token_upper.is_empty() {
+        return false;
+    }
+    let bytes = haystack_upper.as_bytes();
+    let t_len = token_upper.len();
+    let mut start = 0usize;
+    while let Some(rel) = haystack_upper[start..].find(token_upper) {
+        let idx = start + rel;
+        let left_ok = idx == 0 || (!bytes[idx - 1].is_ascii_alphanumeric() && bytes[idx - 1] != b'-');
+        let end = idx + t_len;
+        let right_ok =
+            end >= bytes.len() || (!bytes[end].is_ascii_alphanumeric() && bytes[end] != b'-');
+        if left_ok && right_ok {
+            return true;
+        }
+        start = idx + 1;
+    }
+    false
+}
+
+fn extract_explicit_pole_tokens(text: &str) -> Vec<&'static str> {
+    const KNOWN_POLES: [&str; 6] = ["H-SHS", "UPEE", "MST2I", "MST21", "BABS", "SDM"];
+    let upper = text.to_uppercase();
+    KNOWN_POLES
+        .iter()
+        .copied()
+        .filter(|tok| text_contains_token_ci(&upper, tok))
+        .collect()
+}
+
+fn normalize_pole_typo(s: &str) -> String {
+    s.replace("MST21", "MST2I").replace("mst21", "MST2I")
+}
+
+/// Nettoie de façon déterministe les erreurs de recopie dans la colonne « Pôle UT » des tableaux Markdown :
+/// - corrige `MST21` (OCR/PDF) en `MST2I` ;
+/// - remplace tout Pôle UT vérifié en source s'il a été écrasé par un autre (ex. `H-SHS` recopié) ;
+/// - remplace tout Pôle UT affirmé sans aucune mention correspondante pour cette unité dans les sources
+///   par `Non précisé dans les sources`.
+pub fn sanitize_pole_ut_table_cells(answer: &str, selected: &[(String, Value)]) -> String {
+    let mut verified_lab_poles: Vec<(String, String)> = Vec::new();
+    let mut chunk_poles_index: Vec<(String, Vec<&'static str>)> = Vec::new();
+    let mut known_acronyms: Vec<String> = Vec::new();
+
+    for (content, meta) in selected {
+        let acro = non_empty_meta_str(meta, &["lab_acronym", "acronym"]).unwrap_or_default();
+        if !acro.is_empty() && !acro.contains(',') && acro.chars().count() >= 2 {
+            let au = acro.to_uppercase();
+            if !known_acronyms.contains(&au) {
+                known_acronyms.push(au.clone());
+            }
+        }
+        let meta_pole = non_empty_meta_str(meta, &["pole_ut"]).unwrap_or_default();
+        let pole_clean = normalize_pole_typo(&meta_pole);
+        if !acro.is_empty()
+            && !acro.contains(',')
+            && !pole_clean.is_empty()
+            && !pole_clean.to_lowercase().contains("non pr")
+            && pole_clean != "-"
+        {
+            verified_lab_poles.push((acro.to_uppercase(), pole_clean));
+        }
+
+        let poles_in_chunk = extract_explicit_pole_tokens(content);
+        let mut upper_chunk = content.to_uppercase();
+        if !acro.is_empty() {
+            upper_chunk.push(' ');
+            upper_chunk.push_str(&acro.to_uppercase());
+        }
+        if !poles_in_chunk.is_empty() {
+            chunk_poles_index.push((upper_chunk, poles_in_chunk));
+        }
+    }
+    verified_lab_poles.sort_by(|a, b| b.0.len().cmp(&a.0.len()));
+    known_acronyms.sort_by(|a, b| b.len().cmp(&a.len()));
+
+    let mut out_lines: Vec<String> = Vec::new();
+    let mut pole_col_idx: Option<usize> = None;
+
+    for raw_line in answer.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.starts_with('|') && trimmed.matches('|').count() >= 2 {
+            let inner = trimmed.trim_start_matches('|').trim_end_matches('|');
+            let mut cells: Vec<String> = inner.split('|').map(|c| c.trim().to_string()).collect();
+
+            let is_sep = !cells.is_empty()
+                && cells
+                    .iter()
+                    .all(|c| !c.is_empty() && c.chars().all(|ch| ch == '-' || ch == ':' || ch == ' '));
+            if is_sep {
+                out_lines.push(raw_line.to_string());
+                continue;
+            }
+
+            if pole_col_idx.is_none() {
+                if let Some(idx) = cells.iter().position(|c| fold_ascii_lower(c).contains("pole")) {
+                    pole_col_idx = Some(idx);
+                    out_lines.push(raw_line.to_string());
+                    continue;
+                }
+            }
+
+            if let Some(pidx) = pole_col_idx {
+                if pidx < cells.len() {
+                    cells[pidx] = normalize_pole_typo(&cells[pidx]);
+                    let mut row_other_upper = String::new();
+                    for (ci, c) in cells.iter().enumerate() {
+                        if ci != pidx {
+                            row_other_upper.push(' ');
+                            row_other_upper.push_str(&c.to_uppercase());
+                        }
+                    }
+
+                    let claimed_poles = extract_explicit_pole_tokens(&cells[pidx]);
+                    if !claimed_poles.is_empty() {
+                        let matched_verified = verified_lab_poles
+                            .iter()
+                            .find(|(acro, _)| text_contains_token_ci(&row_other_upper, acro));
+
+                        if let Some((_, verified_pole)) = matched_verified {
+                            let vp_upper = verified_pole.to_uppercase();
+                            if !claimed_poles.iter().any(|cp| *cp == vp_upper) {
+                                cells[pidx] = verified_pole.clone();
+                            }
+                        } else {
+                            let row_acros: Vec<&String> = known_acronyms
+                                .iter()
+                                .filter(|a| text_contains_token_ci(&row_other_upper, a))
+                                .collect();
+                            // Vérifie si au moins un extrait lie explicitement l'unité de la ligne et ce pôle UT
+                            let corroborated = claimed_poles.iter().any(|cp| {
+                                let cp_norm = if *cp == "MST21" { "MST2I" } else { *cp };
+                                chunk_poles_index.iter().any(|(c_up, c_poles)| {
+                                    (c_poles.contains(cp) || c_poles.contains(&cp_norm))
+                                        && !row_acros.is_empty()
+                                        && row_acros.iter().any(|a| text_contains_token_ci(c_up, a))
+                                })
+                            });
+                            if !corroborated {
+                                cells[pidx] = "Non précisé dans les sources".to_string();
+                            }
+                        }
+                    }
+                    out_lines.push(format!("| {} |", cells.join(" | ")));
+                    continue;
+                }
+            }
+        } else {
+            pole_col_idx = None;
+        }
+        out_lines.push(raw_line.to_string());
+    }
+
+    let mut joined = out_lines.join("\n");
+    if answer.ends_with('\n') && !joined.ends_with('\n') {
+        joined.push('\n');
+    }
+    joined
+}
+
 /// Contrôles déterministes complets post-génération :
+/// - correction déterministe de la colonne « Pôle UT » (copier-coller `H-SHS` / `MST21`) ;
 /// - réserve DReV si fiche provisoire / « Non validée par l'unité » ;
 /// - précision sur les délibérations si aucune n'a été sélectionnée en recherche étendue ;
 /// - vérification algorithmique des identifiants sensibles (`RNSR`, `UMR`, `UT-EXP`, `DEL-...`, montants).
@@ -2079,7 +2272,7 @@ pub fn apply_deterministic_rag_guards_with_report(
         }
     }
 
-    let mut out = answer.trim().to_string();
+    let mut out = sanitize_pole_ut_table_cells(answer.trim(), selected);
     let ungrounded = find_ungrounded_identifiers(&out, selected, question);
 
     if !unvalidated_labs.is_empty() {
@@ -2456,11 +2649,11 @@ mod tests {
     #[test]
     fn test_build_audit_system_prompt_modes() {
         let std_prompt = build_audit_system_prompt(false);
-        assert!(std_prompt.contains("Mode 100 % scientifique strict"));
+        assert!(std_prompt.contains("Mode 100 % scientifique"));
         assert!(std_prompt.contains("ne JAMAIS écrire « à rapprocher des délibérations en vigueur »"));
 
         let ext_prompt = build_audit_system_prompt(true);
-        assert!(ext_prompt.contains("Mode Recherche étendue actif"));
+        assert!(ext_prompt.contains("Mode étendu"));
     }
 
     #[test]
@@ -2488,5 +2681,62 @@ mod tests {
         );
         assert!(sirami.email.is_none());
         assert!(!contacts.iter().any(|c| c.name == "David Gouard"));
+    }
+
+    #[test]
+    fn test_sanitize_pole_ut_table_cells_and_compact_audit_context() {
+        let selected = vec![
+            (
+                "Fiche DReV CRBE — Identifiant RNSR 202400123A Pôle UT UPEE.".to_string(),
+                json!({
+                    "entity_type": "ut_fiche_competence",
+                    "lab_acronym": "CRBE",
+                    "pole_ut": "UPEE"
+                }),
+            ),
+            (
+                "Fiche DReV LMDC — Identifiant RNSR 199812872H Pôle UT MST21.".to_string(),
+                json!({
+                    "entity_type": "ut_fiche_competence",
+                    "lab_acronym": "LMDC",
+                    "pole_ut": "MST21"
+                }),
+            ),
+            (
+                "Laboratoire GET — Géosciences Environnement Toulouse, publications HAL sur les métaux.".to_string(),
+                json!({
+                    "entity_type": "laboratoire",
+                    "acronym": "GET"
+                }),
+            ),
+        ];
+
+        let messy = "\
+| Unité | Pôle UT | Statut |
+| --- | --- | --- |
+| CRBE | H-SHS | Validée |
+| LMDC | MST21 | Validée |
+| GET | H-SHS | Non précisé dans les sources |
+";
+        let sanitized = sanitize_pole_ut_table_cells(messy, &selected);
+        assert!(sanitized.contains("| CRBE | UPEE | Validée |"));
+        assert!(sanitized.contains("| LMDC | MST2I | Validée |"));
+        assert!(sanitized.contains("| GET | Non précisé dans les sources | Non précisé dans les sources |"));
+        assert!(!sanitized.contains("MST21"));
+        assert!(!sanitized.contains("H-SHS"));
+
+        let mut big_block = String::new();
+        for i in 1..=10 {
+            big_block.push_str(&format!(
+                "[Source {} | {{\"lab_acronym\":\"LAB{}\"}}]\n{}\n\n",
+                i,
+                i,
+                "x".repeat(2500)
+            ));
+        }
+        let compact = build_compact_audit_context(&big_block, 1050);
+        assert!(compact.chars().count() <= 12010);
+        assert!(compact.contains("[Source 1 |"));
+        assert!(compact.contains("[Source 10 |"));
     }
 }

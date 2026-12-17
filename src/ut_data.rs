@@ -912,7 +912,12 @@ fn parse_drev_pdf(path: &Path, pdftotext_bin: &str) -> Result<DrevUnit> {
                         let after = raw_line[pos_rnsr + "Identifiant RNSR".len()..].trim();
                         rnsr = after.split_whitespace().next().unwrap_or("").to_string();
                         if let Some(p_pos) = raw_line.find("Pôle UT") {
-                            pole_ut = raw_line[p_pos + "Pôle UT".len()..].trim().to_string();
+                            let raw_pole = raw_line[p_pos + "Pôle UT".len()..].trim();
+                            pole_ut = if raw_pole.eq_ignore_ascii_case("MST21") {
+                                "MST2I".to_string()
+                            } else {
+                                raw_pole.to_string()
+                            };
                         }
                     } else if let Some(pos_dir) = raw_line.find("Direction") {
                         let left = raw_line[..pos_dir].trim();
