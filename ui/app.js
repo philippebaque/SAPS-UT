@@ -55,7 +55,7 @@ function roleShortTag(role) {
 }
 
 let currentRole = "mediateur";
-let currentAppVersion = "1.7.3";
+let currentAppVersion = "1.7.4";
 let lastRawMarkdown = "";
 let lastRagResult = null;
 let pendingDownloadUrl = "";
@@ -107,16 +107,80 @@ function escapeHtml(str) {
     .replace(/'/g, "&#39;");
 }
 
+function replaceOutsideHtmlTags(html, transformer) {
+  return html
+    .split(/(<[^>]+>)/g)
+    .map((part, idx) => (idx % 2 === 1 ? part : transformer(part)))
+    .join("");
+}
+
+function makeSourceChipHtml(num) {
+  return `<button type="button" class="source-ref-chip" data-source-idx="${num}" title="Afficher et surligner la fiche Source #${num}">[Source ${num}]</button>`;
+}
+
+function openAndScrollToSource(idx) {
+  const sourcesBox = document.getElementById("sourcesBox");
+  if (sourcesBox) {
+    sourcesBox.open = true;
+  }
+  const doScroll = () => {
+    const card = document.getElementById(`source-card-${idx}`);
+    if (!card) return;
+    card.scrollIntoView({ behavior: "smooth", block: "center" });
+    card.classList.remove("is-highlighted");
+    void card.offsetWidth;
+    card.classList.add("is-highlighted");
+    setTimeout(() => card.classList.remove("is-highlighted"), 2400);
+  };
+  requestAnimationFrame(() => setTimeout(doScroll, 25));
+}
+
 function formatInline(text) {
+  const maxSrc = (lastRagResult && Array.isArray(lastRagResult.sources) && lastRagResult.sources.length > 0)
+    ? lastRagResult.sources.length
+    : 20;
   let s = escapeHtml(text);
+  // Retirer les backticks entourant uniquement une citation [Source N] / (Source N) / Source N
+  s = s.replace(/`(\[[^\]]*Sources?[^\]]*\])`/gi, "$1");
+  s = s.replace(/`(\([^\)]*Sources?[^\)]*\))`/gi, "$1");
+  s = s.replace(/`(\bSources?\s*#?\d+\b)`/gi, "$1");
+
   s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
   s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
   s = s.replace(/\*([^*]+)\*/g, "<em>$1</em>");
-  s = s.replace(/\[Sources?\s+([\d,\s]+)\]/gi, (_, nums) => {
-    const first = nums.split(",")[0].trim();
-    const label = escapeHtml(`[Source ${nums.trim()}]`);
-    return `<button type="button" class="source-ref-chip" data-source-idx="${escapeHtml(first)}" title="Voir la fiche source #${escapeHtml(first)}">${label}</button>`;
-  });
+
+  // 1) Groupes entre crochets ou parenthèses : [Source 1], [Source 1, Source 2], (Sources 1 et 3), [Source #2]...
+  s = replaceOutsideHtmlTags(s, (chunk) =>
+    chunk.replace(
+      /[\[\(]\s*Sources?(?:\s*#?\s*\d+(?:\s*(?:,|;|\/|\+|&amp;|&|et)\s*(?:Sources?\s*)?#?\s*\d+)*)\s*[\]\)]/gi,
+      (full) => {
+        const nums = (full.match(/\d+/g) || [])
+          .map((n) => parseInt(n, 10))
+          .filter((n) => Number.isFinite(n) && n >= 1 && n <= maxSrc);
+        if (!nums.length) return full;
+        return [...new Set(nums)].map(makeSourceChipHtml).join(" ");
+      }
+    )
+  );
+
+  // 2) Références autonomes sans crochets : Source 1, Source #2 (ex. dans un tableau ou une phrase)
+  s = replaceOutsideHtmlTags(s, (chunk) =>
+    chunk.replace(/\bSources?\s*#?(\d+)\b/gi, (full, nStr) => {
+      const n = parseInt(nStr, 10);
+      if (!Number.isFinite(n) || n < 1 || n > maxSrc) return full;
+      return makeSourceChipHtml(n);
+    })
+  );
+
+  // 3) Liens HTTP(S) explicites cliquables
+  s = replaceOutsideHtmlTags(s, (chunk) =>
+    chunk.replace(/(https?:\/\/[^\s<>"'\)]+)/gi, (url) => {
+      const clean = url.replace(/[.,;:!?]+$/, "");
+      const trail = url.slice(clean.length);
+      return `<a href="${clean}" target="_blank" rel="noopener noreferrer">${clean}</a>${trail}`;
+    })
+  );
+
   return s;
 }
 
@@ -517,22 +581,28 @@ function displayResult(data, elapsedSec) {
     }
   }
 
+  const sources = data.sources || [];
+  const quickChipsHtml = sources.length > 0
+    ? `<div class="sources-quick-nav"><span>Accès direct aux fiches sources :</span> ${sources.map((_, i) => makeSourceChipHtml(i + 1)).join(" ")}</div>`
+    : "";
+
   const relBanner = document.getElementById("reliabilityBanner");
   if (relBanner) {
     const ungrounded = Array.isArray(data.ungrounded_identifiers) ? data.ungrounded_identifiers : [];
     if (ungrounded.length > 0) {
       relBanner.innerHTML =
-        `<strong>Contrôle algorithmique :</strong> ${ungrounded.length} référence(s) (<code>${escapeHtml(ungrounded.join(", "))}</code>) non retrouvée(s) littéralement dans les extraits — à vérifier dans les fiches sources ci-dessous. Cliquez sur un badge <code>[Source N]</code> pour inspecter l'extrait.`;
+        `<strong>Contrôle algorithmique :</strong> ${ungrounded.length} référence(s) (<code>${escapeHtml(ungrounded.join(", "))}</code>) non retrouvée(s) littéralement dans les extraits — à vérifier dans les fiches sources ci-dessous.` +
+        quickChipsHtml;
     } else {
       relBanner.innerHTML =
-        `<strong>Fiabilité &amp; précautions anti-hallucination :</strong> synthèse contrainte sur les seuls extraits retenus (température <code>0,05</code>), audit passe 2 (<code>openweight-medium</code> à <code>0,0</code>), contrôle algorithmique des identifiants sans anomalie et garde-fou DReV actif. Cliquez sur un badge <code>[Source N]</code> pour inspecter l'extrait.`;
+        `<strong>Fiabilité &amp; précautions anti-hallucination :</strong> synthèse contrainte sur les seuls extraits retenus (température <code>0,05</code>), audit passe 2 (<code>openweight-medium</code> à <code>0,0</code>), contrôle algorithmique des identifiants sans anomalie et garde-fou DReV actif.` +
+        quickChipsHtml;
     }
   }
 
   document.getElementById("resultQuestion").textContent = data.question;
   answerBody.innerHTML = renderMarkdown(data.answer);
 
-  const sources = data.sources || [];
   sourcesSummary.textContent = `Sources vérifiées utilisées par Albert (${sources.length} fiches retenues après reranking)`;
   sourcesGrid.innerHTML = "";
   sources.forEach((src, idx) => {
@@ -772,21 +842,12 @@ askBtn.addEventListener("click", () => runQuery(false));
 if (askExtendedBtn) {
   askExtendedBtn.addEventListener("click", () => runQuery(true));
 }
-answerBody.addEventListener("click", (e) => {
+resultCard.addEventListener("click", (e) => {
   const chip = e.target.closest(".source-ref-chip");
   if (!chip) return;
   const idx = chip.getAttribute("data-source-idx");
   if (!idx) return;
-  const sourcesBox = document.getElementById("sourcesBox");
-  if (sourcesBox) sourcesBox.open = true;
-  const card = document.getElementById(`source-card-${idx}`);
-  if (card) {
-    card.scrollIntoView({ behavior: "smooth", block: "center" });
-    card.classList.remove("is-highlighted");
-    void card.offsetWidth;
-    card.classList.add("is-highlighted");
-    setTimeout(() => card.classList.remove("is-highlighted"), 2200);
-  }
+  openAndScrollToSource(idx);
 });
 questionInput.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {

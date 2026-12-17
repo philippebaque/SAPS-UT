@@ -644,6 +644,16 @@ textarea:focus {
   color: #ffffff;
   border-color: #1b5e91;
 }
+.sources-quick-nav {
+  margin-top: 8px;
+  padding-top: 7px;
+  border-top: 1px dashed #86efac;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  font-size: 0.82rem;
+}
 .extended-alert {
   display: none;
   background: #fff7ed;
