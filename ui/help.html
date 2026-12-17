@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Aide — SAPS-UT v1.7.1 (Université de Toulouse)</title>
+  <title>Aide — SAPS-UT v1.7.2 (Université de Toulouse)</title>
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -13,7 +13,7 @@
       <div class="header-left">
         <img src="favicon.svg" alt="SAPS-UT" class="brand-logo">
         <div class="brand">
-          <h1>Aide · SAPS-UT <span class="ver-badge">v1.7.1</span></h1>
+          <h1>Aide · SAPS-UT <span class="ver-badge">v1.7.2</span></h1>
           <p>Objectifs, mode d'emploi et gestion de votre clé Albert API</p>
         </div>
       </div>
@@ -113,7 +113,7 @@
               </tr>
               <tr>
                 <td><strong>⚠ Repli contrôle algorithmique</strong> (jaune)</td>
-                <td>La synthèse principale (<code>openweight-large</code> à <code>0,05</code> sur les extraits <code>rerank</code>) est bien exploitable, mais la relecture par le second modèle (<code>openweight-medium</code>) n'a pas abouti dans le délai imparti (60 s sur très long contexte) ou a retourné un résultat trop court. <strong>Les garde-fous algorithmiques restent pleinement actifs</strong> (contrôle regex des codes <code>RNSR</code>, <code>UMR</code>, <code>UT-EXP</code>, <code>DEL</code>, montants et réserves DReV) ; le badge jaune vous invite simplement par transparence à vérifier un point précis via les puces cliquables <code>[Source N]</code>.</td>
+                <td>La synthèse principale (<code>openweight-large</code> à <code>0,05</code> sur les extraits <code>rerank</code>) est bien exploitable, mais la relecture par le second modèle (<code>openweight-medium</code>) n'a pas abouti même après relance automatique (délai de 95 s dépassé ou retour trop court). <strong>Les garde-fous algorithmiques restent pleinement actifs</strong> (contrôle regex des codes <code>RNSR</code>, <code>UMR</code>, <code>UT-EXP</code>, <code>DEL</code>, montants et réserves DReV) ; le badge jaune vous invite simplement par transparence à vérifier un point précis via les puces cliquables <code>[Source N]</code>.</td>
               </tr>
               <tr>
                 <td><strong>⚠ Abstention préventive</strong> (jaune)</td>
@@ -139,7 +139,7 @@
       </div>
       <div class="about-bar">
         <span><strong>Auteur :</strong> Philippe BAQUÉ (<a href="mailto:philippe@baque.fr">philippe@baque.fr</a>)</span>
-        <span><strong>Version :</strong> 1.7.1 (17 décembre 2026)</span>
+        <span><strong>Version :</strong> 1.7.2 (17 décembre 2026)</span>
         <span><strong>Copyright :</strong> © 2026 Philippe BAQUÉ</span>
       </div>
     </section>

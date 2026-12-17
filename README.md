@@ -29,7 +29,7 @@ Afin de solidifier les synthèses d’aide à la décision et de réduire au min
 | Badge affiché | Signification et conduite à tenir |
 | :--- | :--- |
 | **`✓ Audit passe 2 vérifié`** *(vert)* | Les deux passes IA (`openweight-large` à `0,05` puis relecture `openweight-medium` à `0,0`) ainsi que les contrôles algorithmiques se sont exécutés intégralement. |
-| **`⚠ Repli contrôle algorithmique`** *(jaune)* | La réponse a bien été rédigée par le modèle principal (`openweight-large`, température `0,05`) sur les extraits `rerank`, mais la seconde passe de relecture (`openweight-medium`) a expiré (> 60 s sur un très long contexte) ou renvoyé une réponse insuffisante. **Ce n’est pas une erreur bloquante :** les contrôles algorithmiques déterministes (`RNSR`, `UMR`, `UT-EXP`, `DEL`, montants et réserves DReV) restent pleinement appliqués ; le badge vous informe simplement par transparence d’utiliser les puces **`[Source N]`** pour un contrôle visuel direct. |
+| **`⚠ Repli contrôle algorithmique`** *(jaune)* | La réponse a bien été rédigée par le modèle principal (`openweight-large`, température `0,05`) sur les extraits `rerank`, mais la seconde passe de relecture (`openweight-medium`) n’a pas abouti même après une relance automatique (délai de 95 s dépassé ou réponse insuffisante). **Ce n’est pas une erreur bloquante :** les contrôles algorithmiques déterministes (`RNSR`, `UMR`, `UT-EXP`, `DEL`, montants et réserves DReV) restent pleinement appliqués ; le badge vous informe simplement par transparence d’utiliser les puces **`[Source N]`** pour un contrôle visuel direct. |
 | **`⚠ Abstention préventive`** *(jaune)* | Aucun extrait n’atteint le seuil minimal de pertinence (`1,5 %` sur `openweight-rerank`). L’application préfère ne pas répondre plutôt que d’extrapoler ; reformulez avec des termes scientifiques toulousains ou activez **Recherche étendue**. |
 
 ---
@@ -202,7 +202,7 @@ sudo systemctl status saps-ut
 
 #### Option A — Nginx (avec timeout étendu pour le RAG Albert)
 
-> **Important :** le pipeline RAG (`hybrid search` + `rerank` + `openweight-large` + seconde passe d’audit `openweight-medium` + garde-fous déterministes) peut durer 15 à 45 secondes ; prévoyez `proxy_read_timeout 120s;` et `proxy_buffering off;` afin d’afficher la barre de progression en temps réel (`/api/ask-stream`).
+> **Important :** le pipeline RAG (`hybrid search` + `rerank` + `openweight-large` + seconde passe d’audit `openweight-medium` avec relance + garde-fous déterministes) peut durer 15 à 90 secondes ; prévoyez `proxy_read_timeout 180s;` et `proxy_buffering off;` afin d’afficher la barre de progression en temps réel (`/api/ask-stream`).
 
 ```nginx
 server {
@@ -224,8 +224,8 @@ server {
         proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_connect_timeout 15s;
-        proxy_read_timeout 120s;
-        proxy_send_timeout 120s;
+        proxy_read_timeout 180s;
+        proxy_send_timeout 180s;
         proxy_buffering off;
     }
 }

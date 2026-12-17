@@ -1299,7 +1299,7 @@ pub fn build_http_client() -> Result<Client> {
     Ok(Client::builder()
         .user_agent("UT-SAPS-DecisionEngine/1.0 (contact: dip-tdr@univ-tlse3.fr)")
         .connect_timeout(std::time::Duration::from_secs(15))
-        .timeout(std::time::Duration::from_secs(90))
+        .timeout(std::time::Duration::from_secs(150))
         .build()?)
 }
 

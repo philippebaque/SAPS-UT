@@ -1322,19 +1322,20 @@ where
         .unwrap_or("(Réponse vide)")
         .to_string();
 
-    on_progress(80, "Audit anti-hallucination & titrage intelligent…");
-    // Passe 2 (parallèle au titrage) : auto-vérification factuelle sur les extraits vérifiés
-    let (title, (verified_answer, pass2_status)) = tokio::join!(
-        generate_smart_title_with_auth(client, &base_url, &api_key, question),
-        verify_and_correct_answer_with_auth(
-            client,
-            &base_url,
-            &api_key,
-            question,
-            &context_block,
-            &draft_answer
-        )
-    );
+    on_progress(78, "Génération du titre documentaire…");
+    let title = generate_smart_title_with_auth(client, &base_url, &api_key, question).await;
+
+    on_progress(82, "Audit anti-hallucination (openweight-medium)…");
+    // Passe 2 séquentielle après le titrage pour éviter toute contention parallèle sur openweight-medium
+    let (verified_answer, pass2_status) = verify_and_correct_answer_with_auth(
+        client,
+        &base_url,
+        &api_key,
+        question,
+        &context_block,
+        &draft_answer,
+    )
+    .await;
 
     on_progress(95, "Contrôle algorithmique des identifiants & réserves…");
     let (mut answer, ungrounded_identifiers) =
@@ -1431,6 +1432,7 @@ pub async fn generate_smart_title_with_auth(
 }
 
 /// Passe d'auto-vérification factuelle sur Albert API pour supprimer les hallucinations résiduelles.
+/// Timeout relevé (95 s) avec 1 relance automatique après 1,5 s en cas d'erreur transitoire ou réponse trop courte.
 /// Retourne `(texte_vérifié, audit_status)` avec `audit_status` parmi `"verified"`, `"fallback_short"` ou `"fallback_error"`.
 pub async fn verify_and_correct_answer_with_auth(
     client: &Client,
@@ -1444,53 +1446,69 @@ pub async fn verify_and_correct_answer_with_auth(
         return (draft.to_string(), "fallback_short");
     }
 
-    let req_fut = async {
-        let resp = client
-            .post(format!("{}/chat/completions", base_url))
-            .bearer_auth(api_key)
-            .timeout(Duration::from_secs(60))
-            .json(&json!({
-                "model": "openweight-medium",
-                "temperature": 0.0,
-                "messages": [
-                    {
-                        "role": "system",
-                        "content": "Tu es un auditeur factuel strict pour l'Université de Toulouse (SAPS-UT).\nTa mission : relire un brouillon de réponse face aux extraits documentaires vérifiés et corriger toute hallucination sans ajouter de commentaire.\nRègles impératives :\n1. Délibérations locales : supprime tout titre de délibération, numéro (DEL-...) ou date qui ne figure pas mot pour mot dans les extraits (`deliberation_territoriale`) et remplace-le par « à rapprocher des délibérations en vigueur ».\n2. Chercheurs, unités, codes RNSR, codes `UT-EXP-xxx`, chiffres/budgets : supprime ou corrige tout élément absent des extraits.\n3. Données DReV non validées : si une source mentionne « Non validée par l'unité » ou « DReV provisoire », assure-toi qu'une réserve explicite figure dans la réponse.\n4. Identité des experts : ne présente jamais un profil anonymisé `UT-EXP-xxx` comme confirmé nominativement, mais conserve les noms explicitement marqués « Confirmé ».\n5. Conserve les citations `[Source N]` exactes face aux extraits.\n6. Restitue directement la réponse finale corrigée en Markdown propre, sans préambule ni explication."
-                    },
-                    {
-                        "role": "user",
-                        "content": format!(
-                            "Question posée : {}\n\nExtraits documentaires vérifiés :\n{}\n\nBrouillon à auditer et corriger :\n{}",
-                            question, context_block, draft
-                        )
-                    }
-                ]
-            }))
-            .send()
-            .await?
-            .error_for_status()?
-            .json::<Value>()
-            .await?;
+    let max_attempts = 2usize;
+    let mut last_status = "fallback_error";
 
-        let checked = resp["choices"][0]["message"]["content"]
-            .as_str()
-            .map(str::trim)
-            .unwrap_or("");
-        if checked.chars().count() < 80 {
-            Ok::<Option<String>, anyhow::Error>(None)
-        } else {
-            Ok(Some(checked.to_string()))
+    for attempt in 1..=max_attempts {
+        let req_fut = async {
+            let resp = client
+                .post(format!("{}/chat/completions", base_url))
+                .bearer_auth(api_key)
+                .timeout(Duration::from_secs(95))
+                .json(&json!({
+                    "model": "openweight-medium",
+                    "temperature": 0.0,
+                    "messages": [
+                        {
+                            "role": "system",
+                            "content": "Tu es un auditeur factuel strict pour l'Université de Toulouse (SAPS-UT).\nTa mission : relire un brouillon de réponse face aux extraits documentaires vérifiés et corriger toute hallucination sans ajouter de commentaire.\nRègles impératives :\n1. Délibérations locales : supprime tout titre de délibération, numéro (DEL-...) ou date qui ne figure pas mot pour mot dans les extraits (`deliberation_territoriale`) et remplace-le par « à rapprocher des délibérations en vigueur ».\n2. Chercheurs, unités, codes RNSR, codes `UT-EXP-xxx`, chiffres/budgets : supprime ou corrige tout élément absent des extraits.\n3. Données DReV non validées : si une source mentionne « Non validée par l'unité » ou « DReV provisoire », assure-toi qu'une réserve explicite figure dans la réponse.\n4. Identité des experts : ne présente jamais un profil anonymisé `UT-EXP-xxx` comme confirmé nominativement, mais conserve les noms explicitement marqués « Confirmé ».\n5. Conserve les citations `[Source N]` exactes face aux extraits.\n6. Restitue directement la réponse finale corrigée en Markdown propre, sans préambule ni explication."
+                        },
+                        {
+                            "role": "user",
+                            "content": format!(
+                                "Question posée : {}\n\nExtraits documentaires vérifiés :\n{}\n\nBrouillon à auditer et corriger :\n{}",
+                                question, context_block, draft
+                            )
+                        }
+                    ]
+                }))
+                .send()
+                .await?
+                .error_for_status()?
+                .json::<Value>()
+                .await?;
+
+            let checked = resp["choices"][0]["message"]["content"]
+                .as_str()
+                .map(str::trim)
+                .unwrap_or("");
+            if checked.chars().count() < 80 {
+                Ok::<Option<String>, anyhow::Error>(None)
+            } else {
+                Ok(Some(checked.to_string()))
+            }
+        };
+
+        match req_fut.await {
+            Ok(Some(corrected)) => return (corrected, "verified"),
+            Ok(None) => {
+                last_status = "fallback_short";
+            }
+            Err(e) => {
+                eprintln!(
+                    "[albert] tentative {}/{} auto-vérification échouée ({}).",
+                    attempt, max_attempts, e
+                );
+                last_status = "fallback_error";
+            }
         }
-    };
 
-    match req_fut.await {
-        Ok(Some(corrected)) => (corrected, "verified"),
-        Ok(None) => (draft.to_string(), "fallback_short"),
-        Err(e) => {
-            eprintln!("[albert] auto-vérification ignorée ({}), conservation du brouillon.", e);
-            (draft.to_string(), "fallback_error")
+        if attempt < max_attempts {
+            sleep(Duration::from_millis(1500)).await;
         }
     }
+
+    (draft.to_string(), last_status)
 }
 
 fn compact_alnum(s: &str) -> String {
