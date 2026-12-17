@@ -582,6 +582,41 @@ textarea:focus {
   color: #9a3412;
   border: 1px solid #fdba74;
 }
+.badge.audit-ok {
+  background: #ecfdf5;
+  color: #065f46;
+  border: 1px solid #a7f3d0;
+}
+.badge.audit-warn {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fcd34d;
+}
+.badge.harvest-date {
+  background: #eef2ff;
+  color: #3730a3;
+}
+.source-ref-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  margin: 0 2px;
+  border-radius: 5px;
+  background: #e0ecfa;
+  color: #0f365c;
+  border: 1px solid #bfdbfe;
+  font-size: 0.8em;
+  font-weight: 700;
+  font-family: inherit;
+  cursor: pointer;
+  vertical-align: baseline;
+  transition: background 0.15s, color 0.15s;
+}
+.source-ref-chip:hover {
+  background: #1b5e91;
+  color: #ffffff;
+  border-color: #1b5e91;
+}
 .extended-alert {
   display: none;
   background: #fff7ed;
@@ -710,6 +745,17 @@ details.sources-box summary {
   border-radius: 6px;
   padding: 10px 12px;
   font-size: 0.86rem;
+  transition: box-shadow 0.25s, border-color 0.25s, background 0.25s;
+}
+.source-item.is-highlighted {
+  border-color: #1b5e91;
+  box-shadow: 0 0 0 3px rgba(27, 94, 145, 0.22);
+  background: #f0f7ff;
+}
+.tag.tag-score {
+  background: #dcfce7;
+  color: #166534;
+  border: 1px solid #86efac;
 }
 .source-item.is-territorial {
   background: #fffbeb;

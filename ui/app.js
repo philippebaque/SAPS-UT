@@ -55,7 +55,7 @@ function roleShortTag(role) {
 }
 
 let currentRole = "mediateur";
-let currentAppVersion = "1.6.4";
+let currentAppVersion = "1.7.0";
 let lastRawMarkdown = "";
 let lastRagResult = null;
 let pendingDownloadUrl = "";
@@ -112,6 +112,11 @@ function formatInline(text) {
   s = s.replace(/`([^`]+)`/g, "<code>$1</code>");
   s = s.replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>");
   s = s.replace(/\*([^*]+)\*/g, "<em>$1</em>");
+  s = s.replace(/\[Sources?\s+([\d,\s]+)\]/gi, (_, nums) => {
+    const first = nums.split(",")[0].trim();
+    const label = escapeHtml(`[Source ${nums.trim()}]`);
+    return `<button type="button" class="source-ref-chip" data-source-idx="${escapeHtml(first)}" title="Voir la fiche source #${escapeHtml(first)}">${label}</button>`;
+  });
   return s;
 }
 
@@ -418,6 +423,45 @@ function displayResult(data, elapsedSec) {
     docTitleEl.textContent = data.title || "";
     docTitleEl.style.display = data.title ? "block" : "none";
   }
+
+  const auditBadge = document.getElementById("resultAuditBadge");
+  if (auditBadge) {
+    const st = data.audit_status || "verified";
+    if (st === "verified") {
+      auditBadge.textContent = "✓ Audit passe 2 vérifié";
+      auditBadge.className = "badge audit-ok";
+    } else if (st === "abstained") {
+      auditBadge.textContent = "⚠ Abstention préventive";
+      auditBadge.className = "badge audit-warn";
+    } else {
+      auditBadge.textContent = "⚠ Repli contrôle algorithmique";
+      auditBadge.className = "badge audit-warn";
+    }
+    auditBadge.style.display = "inline-block";
+  }
+
+  const harvestBadge = document.getElementById("resultHarvestBadge");
+  if (harvestBadge) {
+    if (data.harvest_date) {
+      harvestBadge.textContent = `Corpus : ${data.harvest_date}`;
+      harvestBadge.style.display = "inline-block";
+    } else {
+      harvestBadge.style.display = "none";
+    }
+  }
+
+  const relBanner = document.getElementById("reliabilityBanner");
+  if (relBanner) {
+    const ungrounded = Array.isArray(data.ungrounded_identifiers) ? data.ungrounded_identifiers : [];
+    if (ungrounded.length > 0) {
+      relBanner.innerHTML =
+        `<strong>Contrôle algorithmique :</strong> ${ungrounded.length} référence(s) (<code>${escapeHtml(ungrounded.join(", "))}</code>) non retrouvée(s) littéralement dans les extraits — à vérifier dans les fiches sources ci-dessous. Cliquez sur un badge <code>[Source N]</code> pour inspecter l'extrait.`;
+    } else {
+      relBanner.innerHTML =
+        `<strong>Fiabilité &amp; précautions anti-hallucination :</strong> synthèse contrainte sur les seuls extraits retenus (température <code>0,05</code>), audit passe 2 (<code>openweight-medium</code> à <code>0,0</code>), contrôle algorithmique des identifiants sans anomalie et garde-fou DReV actif. Cliquez sur un badge <code>[Source N]</code> pour inspecter l'extrait.`;
+    }
+  }
+
   document.getElementById("resultQuestion").textContent = data.question;
   answerBody.innerHTML = renderMarkdown(data.answer);
 
@@ -429,6 +473,7 @@ function displayResult(data, elapsedSec) {
     const isTerritorial =
       meta.entity_type === "deliberation_territoriale" || meta.source === "Toulouse Métropole";
     const div = document.createElement("div");
+    div.id = `source-card-${idx + 1}`;
     div.className = isTerritorial ? "source-item is-territorial" : "source-item";
     const tags = document.createElement("div");
     tags.className = "source-tags";
@@ -439,7 +484,10 @@ function displayResult(data, elapsedSec) {
       sp.textContent = txt;
       tags.appendChild(sp);
     };
-    addTag(`#${idx + 1}`);
+    addTag(`Source #${idx + 1}`);
+    if (typeof src.score === "number" && src.score >= 0 && src.score <= 1) {
+      addTag(`Pertinence : ${Math.round(src.score * 100)} %`, "tag-score");
+    }
     if (isTerritorial) {
       addTag("Toulouse Métropole · hors socle 100 % scientifique", "tag-territorial");
     } else if (meta.entity_type) {
@@ -657,6 +705,22 @@ askBtn.addEventListener("click", () => runQuery(false));
 if (askExtendedBtn) {
   askExtendedBtn.addEventListener("click", () => runQuery(true));
 }
+answerBody.addEventListener("click", (e) => {
+  const chip = e.target.closest(".source-ref-chip");
+  if (!chip) return;
+  const idx = chip.getAttribute("data-source-idx");
+  if (!idx) return;
+  const sourcesBox = document.getElementById("sourcesBox");
+  if (sourcesBox) sourcesBox.open = true;
+  const card = document.getElementById(`source-card-${idx}`);
+  if (card) {
+    card.scrollIntoView({ behavior: "smooth", block: "center" });
+    card.classList.remove("is-highlighted");
+    void card.offsetWidth;
+    card.classList.add("is-highlighted");
+    setTimeout(() => card.classList.remove("is-highlighted"), 2200);
+  }
+});
 questionInput.addEventListener("keydown", (e) => {
   if ((e.ctrlKey || e.metaKey) && e.key === "Enter") {
     e.preventDefault();
@@ -705,7 +769,10 @@ async function exportDocument(format, btn) {
           question: lastRagResult.question,
           title: lastRagResult.title || null,
           answer: lastRagResult.answer,
-          sources: lastRagResult.sources || []
+          sources: lastRagResult.sources || [],
+          audit_status: lastRagResult.audit_status || null,
+          ungrounded_identifiers: lastRagResult.ungrounded_identifiers || [],
+          harvest_date: lastRagResult.harvest_date || null
         })
       });
       if (!resp.ok) {
@@ -783,7 +850,9 @@ async function loadStatus() {
 
     if (st.connected && st.collection_id) {
       dot.className = "dot ok";
-      text.textContent = `Albert connecté · ${st.collection_name} (${st.documents} docs)`;
+      const terrSuffix = st.territorial_documents > 0 ? ` + ${st.territorial_documents} Métropole` : "";
+      const dateSuffix = st.harvest_date ? ` · maj ${st.harvest_date}` : "";
+      text.textContent = `Albert connecté · ${st.collection_name} (${st.documents} docs${terrSuffix})${dateSuffix}`;
     } else {
       dot.className = "dot err";
       text.textContent = st.error || "Albert non configuré";
@@ -830,9 +899,11 @@ async function initDesktopOrWeb() {
     if (cfg.has_api_key) {
       apiKeyInput.placeholder = `Clé configurée (${cfg.api_key_masked})`;
       const utStatus = cfg.has_ut_data ? "Données UT DReV/Experts : prêtes" : "Données UT : non moissonnées";
+      const harvestInfo = cfg.harvested_at ? ` · Moissonnage : ${cfg.harvested_at}` : "";
+      const storageInfo = cfg.api_key_storage ? ` (${cfg.api_key_storage})` : "";
       desktopMsg.textContent = cfg.has_local_data
-        ? `Clé API prête · Données locales prêtes (${cfg.data_dir}) · ${utStatus}.`
-        : `Clé API prête · Aucune donnée locale dans ${cfg.data_dir}.`;
+        ? `Clé API prête${storageInfo} · Données locales prêtes (${cfg.data_dir}) · ${utStatus}${harvestInfo}.`
+        : `Clé API prête${storageInfo} · Aucune donnée locale dans ${cfg.data_dir}.`;
     } else {
       togglePanel(desktopPanel, true);
       desktopMsg.textContent = "Renseignez votre jeton ALBERT_API_KEY puis cliquez sur « Enregistrer la configuration ».";

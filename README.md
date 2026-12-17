@@ -16,11 +16,11 @@ Afin de solidifier les synthèses d’aide à la décision et de réduire au min
 
 | Étape | Mécanisme mis en œuvre | Ce que cela garantit |
 | :--- | :--- | :--- |
-| **1. Périmètre cloisonné** | Bouton principal **100 % scientifique** actif par défaut ; les délibérations de Toulouse Métropole ne sont incluses qu’en **Recherche étendue**. | Évite tout amalgame entre actes politiques territoriaux et production scientifique académique. |
-| **2. Double filtrage documentaire** | Recherche hybride (sémantique + mots-clés) puis réordonnancement par **`openweight-rerank`** sur les 10 meilleurs extraits. | Ne retient que les fiches les plus pertinentes (AureHAL, HAL, ANR SAPS, scanR, DReV et experts UT). |
-| **3. Rédaction strictement ancrée** | Synthèse générée via **`openweight-large`** à **température `0,05`**, avec consignes système interdisant toute extrapolation. | Empêche l’invention de chercheurs, laboratoires, codes `RNSR`, `IdHAL`, `UT-EXP-xxx`, montants ou délibérations absents des extraits. |
-| **4. Double passe d’audit automatique** | Seconde relecture indépendante par **`openweight-medium`** à **température `0,0`** comparant chaque phrase aux 10 extraits sources retenus. | Corrige ou retire automatiquement toute affirmation imprécise ou non étayée par les sources avant affichage. |
-| **5. Garde-fous déterministes & traçabilité** | Contrôles programmés côté Rust sur les métadonnées des sources retenues + affichage intégral des extraits. | Ajoute automatiquement une **réserve méthodologique** si une fiche DReV est marquée *« Non validée par l’unité »* ou provisoire, encadre les délibérations locales en mode étendu, affiche un bandeau de fiabilité sous la réponse et intègre un encart méthodologique dans chaque export **PDF / ODT / Markdown**. |
+| **1. Périmètre cloisonné** | Bouton principal **100 % scientifique** actif par défaut ; les délibérations de Toulouse Métropole sont isolées dans la collection `<collection> · Métropole` et consultées uniquement en **Recherche étendue**. | Évite tout amalgame entre actes politiques territoriaux et production scientifique académique dans le top 40 initial. |
+| **2. Découpage DReV & seuil `rerank`** | Découpage logique des longues fiches DReV sans troncature, réordonnancement **`openweight-rerank`** avec affichage du **score (%)** et **abstention préventive** sous 1,5 %. | Évite de perdre les équipes/plateformes en fin de fiche et refuse de générer si aucune source n’est suffisamment pertinente. |
+| **3. Rédaction strictement ancrée & `[Source N]`** | Synthèse générée via **`openweight-large`** à **température `0,05`**, avec citations inline cliquables **`[Source N]`** pointant sur les extraits. | Empêche l’invention de chercheurs, laboratoires, codes `RNSR`, `IdHAL`, `UT-EXP-xxx` ou montants absents des extraits et facilite la vérification directe. |
+| **4. Double passe d’audit automatique** | Seconde relecture indépendante par **`openweight-medium`** à **température `0,0`** avec affichage explicite du statut d’audit (`Audit passe 2 vérifié` ou repli signalé). | Corrige ou retire automatiquement toute affirmation imprécise ou non étayée avant affichage et informe l’utilisateur en cas de repli. |
+| **5. Contrôle algorithmique & traçabilité** | Vérification par expressions régulières des identifiants (`RNSR`, `UMR`, `UT-EXP`, `DEL`, montants) + réserve DReV + horodatage du corpus. | Ajoute automatiquement une **réserve méthodologique** si une fiche DReV est *« Non validée par l’unité »*, signale tout code non retrouvé dans les extraits, affiche la date de moissonnage et intègre cet encart dans tous les exports **PDF / ODT / Markdown**. |
 
 > **Transparence pour les décideurs :** chaque synthèse générée et chaque document exporté inclut explicitement la liste complète des extraits vérifiés ayant servi à la rédaction ainsi que le rappel de ces précautions méthodologiques.
 
@@ -48,7 +48,7 @@ Les installateurs précompilés sont publiés dans la rubrique **Releases** du d
 ### Premier démarrage de l’application Desktop
 
 1. Cliquez sur **⚙ Paramètres** en haut à gauche.
-2. Renseignez votre jeton **`ALBERT_API_KEY`** (obtenu via ProConnect sur `https://ia.numerique.gouv.fr/outils-ia/albert-api/` / `https://albert.playground.etalab.gouv.fr`) puis cliquez sur **Enregistrer**.
+2. Renseignez votre jeton **`ALBERT_API_KEY`** (obtenu via ProConnect sur `https://ia.numerique.gouv.fr/outils-ia/albert-api/` / `https://albert.playground.etalab.gouv.fr`) puis cliquez sur **Enregistrer** (stockage automatique dans le **trousseau sécurisé du système** : Keychain macOS, DPAPI Windows ou Secret Service / `chmod 0600` Linux).
 3. Optionnel : cliquez sur **Moissonner les données** puis **Indexer dans Albert** si vous souhaitez reconstruire ou mettre à jour la collection locale.
 4. Utilisez le bouton **? Aide** à tout moment pour consulter le mode d’emploi et les bonnes pratiques de sécurité pour votre clé API.
 
@@ -104,6 +104,10 @@ export ALBERT_API_KEY="votre_jeton_bearer_proconnect"
 
 # Recherche étendue incluant aussi les délibérations administratives de Toulouse Métropole
 ./target/release/saps_harvester ask --role elu --extended "Quels leviers locaux et délibérations sur la mobilité et le climat ?"
+
+# Évaluation anti-hallucination (Golden Dataset hors-ligne ou sondes réelles Albert API)
+./target/release/saps_harvester eval --offline
+./target/release/saps_harvester eval --collection "SAPS Toulouse"
 ```
 
 ### 3. Serveur Web local (`serve` / `serve_albert.sh`)
@@ -128,7 +132,7 @@ Pour mettre l’outil à disposition d’élus, de médiateurs ou d’équipes q
 
 - **Écoute locale uniquement :** `saps_harvester serve` écoute volontairement sur `127.0.0.1:<port>` afin de ne jamais être exposé en clair sur Internet.
 - **Clé `ALBERT_API_KEY` côté serveur :** la clé API reste stockée dans un fichier d’environnement serveur (`chmod 600`), **jamais transmise au navigateur** des utilisateurs.
-- **Contrôle d’accès recommandé :** chaque requête consomme du quota Albert API ; protégez impérativement l’accès HTTP via le reverse proxy (SSO établissement / OIDC / Shibboleth / LemonLDAP::NG, ou a minima authentification HTTP + restriction IP / VPN de l’Université de Toulouse ou de la COMUE).
+- **Contrôle d’accès, quota et traçabilité :** chaque requête consomme du quota Albert API ; le serveur applique nativement une **limitation de débit** (12 requêtes/min par IP sur `/api/ask` et `/api/ask-stream`, `HTTP 429`) et une **journalisation d’audit structurée** (`[AUDIT]`) sans jamais enregistrer la clé API. Protégez en complément l’accès HTTP via le reverse proxy (SSO établissement / OIDC / Shibboleth / LemonLDAP::NG, ou authentification HTTP + restriction IP / VPN de l’Université de Toulouse ou de la COMUE).
 - **Exports directs côté navigateur :** sur la version Web, les utilisateurs téléchargent directement les synthèses en `.pdf`, `.odt` et `.md` générées par le serveur, sans plugin ni logiciel supplémentaire.
 
 ### 1. Préparer le binaire et le fichier de configuration sécurisé

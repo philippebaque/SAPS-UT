@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Aide — SAPS-UT v1.6.4 (Université de Toulouse)</title>
+  <title>Aide — SAPS-UT v1.7.0 (Université de Toulouse)</title>
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -13,7 +13,7 @@
       <div class="header-left">
         <img src="favicon.svg" alt="SAPS-UT" class="brand-logo">
         <div class="brand">
-          <h1>Aide · SAPS-UT <span class="ver-badge">v1.6.4</span></h1>
+          <h1>Aide · SAPS-UT <span class="ver-badge">v1.7.0</span></h1>
           <p>Objectifs, mode d'emploi et gestion de votre clé Albert API</p>
         </div>
       </div>
@@ -92,11 +92,11 @@
           <h3>Fiabilité des réponses &amp; précautions anti-hallucination</h3>
           <p>Pour limiter autant que possible les approximations et sécuriser l'aide à la décision, chaque interrogation enchaîne cinq verrouillages successifs :</p>
           <ol>
-            <li><strong>Périmètre 100 % scientifique par défaut :</strong> les délibérations politiques/territoriales de Toulouse Métropole sont exclues par défaut ; elles ne sont consultées que sur clic volontaire sur <em>Recherche étendue (+ Toulouse Métropole)</em>, avec bandeau d'avertissement et suffixe <code>-etendu</code> sur les exports.</li>
-            <li><strong>Recherche hybride et réordonnancement (<code>openweight-rerank</code>) :</strong> les 10 extraits les plus pertinents (RNSR, IdHAL, ANR SAPS, scanR, fiches DReV et vivier UT) sont reclassés avant toute rédaction.</li>
-            <li><strong>Génération ancrée à faible température (<code>0,05</code>) :</strong> le modèle principal (<code>openweight-large</code>) reçoit l'interdiction explicite d'inventer des laboratoires, chercheurs, codes RNSR/IdHAL/<code>UT-EXP-xxx</code>, montants budgétaires ou délibérations absents des extraits.</li>
-            <li><strong>Seconde passe d'audit indépendante (<code>openweight-medium</code>, température <code>0,0</code>) :</strong> avant d'afficher la réponse, un contrôle automatique relit le brouillon face aux extraits sources et corrige ou retire toute affirmation non étayée.</li>
-            <li><strong>Garde-fous déterministes &amp; traçabilité complète :</strong> le programme détecte automatiquement les fiches DReV marquées <em>« Non validée par l'unité »</em> ou provisoires pour ajouter une réserve méthodologique explicite, restitue intégralement les sources vérifiées sous la synthèse et joint un encadré de fiabilité dans tous les exports (PDF, ODT, Markdown).</li>
+            <li><strong>Périmètre cloisonné par défaut :</strong> les délibérations de Toulouse Métropole sont indexées dans une collection dédiée (<code>&lt;collection&gt; · Métropole</code>) et totalement exclues du socle <strong>100 % scientifique</strong> ; elles ne sont consultées que sur clic volontaire sur <em>Recherche étendue (+ Toulouse Métropole)</em>, avec bandeau d'avertissement et suffixe <code>-etendu</code> sur les exports.</li>
+            <li><strong>Recherche hybride, découpage DReV &amp; score <code>openweight-rerank</code> :</strong> les longues fiches DReV sont découpées par blocs logiques sans troncature, chaque extrait retenu reçoit un <strong>score de pertinence (%)</strong>, et l'application pratique une <strong>abstention préventive</strong> automatique si aucune source n'atteint le seuil minimal.</li>
+            <li><strong>Génération ancrée à faible température (<code>0,05</code>) &amp; citations cliquables :</strong> le modèle principal (<code>openweight-large</code>) ancre ses affirmations avec des puces cliquables <code>[Source N]</code> reliées aux extraits sources, avec interdiction d'inventer des identifiants ou budgets.</li>
+            <li><strong>Seconde passe d'audit indépendante (<code>openweight-medium</code>, température <code>0,0</code>) :</strong> le statut réel de l'audit est affiché sur chaque réponse et dans les exports (<code>Audit passe 2 vérifié</code> ou signalement explicite en cas de repli).</li>
+            <li><strong>Contrôle algorithmique &amp; traçabilité complète :</strong> vérification automatique par expressions régulières des codes <code>RNSR</code>, <code>UMR</code>, <code>UT-EXP-xxx</code>, <code>DEL-...</code> et montants chiffrés face aux extraits retenus, détection des fiches DReV <em>« Non validée par l'unité »</em>, horodatage du corpus et reprise de ces garanties dans tous les exports (PDF, ODT, Markdown).</li>
           </ol>
         </div>
         <div class="help-block">
@@ -108,7 +108,7 @@
           </ol>
           <p style="margin-top:8px;"><strong>Où ranger et comment protéger votre clé :</strong></p>
           <ul>
-            <li><strong>Application Desktop :</strong> collez-la dans <strong>⚙ Paramètres</strong> → <em>Enregistrer</em>. Elle est stockée localement hors du projet (<code>~/Library/Application Support/fr.univ-toulouse.saps-ut/config.json</code> sur macOS, <code>%APPDATA%\fr.univ-toulouse.saps-ut\config.json</code> sur Windows, <code>~/.config/fr.univ-toulouse.saps-ut/config.json</code> sur Linux).</li>
+            <li><strong>Application Desktop :</strong> collez-la dans <strong>⚙ Paramètres</strong> → <em>Enregistrer</em>. Elle est automatiquement enregistrée dans le <strong>trousseau sécurisé du système</strong> (Keychain macOS, chiffrement DPAPI Windows ou Secret Service / fichier <code>chmod 0600</code> Linux), jamais conservée en clair dans les dépôts Git ni dans <code>config.json</code> lorsqu'un trousseau natif est disponible.</li>
             <li><strong>CLI / Serveur Web :</strong> placez <code>export ALBERT_API_KEY="sk-..."</code> dans <code>instance_albert.sh</code> (protégé par <code>chmod 600 instance_albert.sh</code> et ignoré par Git) ou dans votre profil shell (<code>~/.zshrc</code> / <code>~/.bashrc</code>, ou variable utilisateur Windows <code>$env:ALBERT_API_KEY</code>).</li>
             <li><strong>Sécurité :</strong> ne publiez jamais la clé dans un dépôt Git, un e-mail ou une capture d'écran ; en cas d'exposition, <strong>révoquez-la immédiatement</strong> sur <code>albert.playground.etalab.gouv.fr</code> et générez-en une nouvelle.</li>
           </ul>
@@ -116,7 +116,7 @@
       </div>
       <div class="about-bar">
         <span><strong>Auteur :</strong> Philippe BAQUÉ (<a href="mailto:philippe@baque.fr">philippe@baque.fr</a>)</span>
-        <span><strong>Version :</strong> 1.6.4 (17 décembre 2026)</span>
+        <span><strong>Version :</strong> 1.7.0 (17 décembre 2026)</span>
         <span><strong>Copyright :</strong> © 2026 Philippe BAQUÉ</span>
       </div>
     </section>

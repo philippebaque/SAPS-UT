@@ -1,6 +1,7 @@
 use anyhow::{anyhow, Context, Result};
 use saps_harvester::albert::{
-    ask_albert_with_scope, push_to_albert, DEFAULT_COLLECTION_NAME,
+    ask_albert_with_scope, push_to_albert, run_live_golden_eval, run_offline_golden_eval,
+    DEFAULT_COLLECTION_NAME,
 };
 use saps_harvester::harvester::{build_http_client, run_harvest, run_harvest_with_ut_url};
 use saps_harvester::server::serve_web_ui;
@@ -43,6 +44,10 @@ USAGE:
   saps_harvester serve [--port <PORT>] [--collection <NOM>]
       Démarre une interface Web HTML locale (défaut: http://127.0.0.1:8080)
       pour poser des questions et afficher les réponses mises en forme.
+
+  saps_harvester eval [--offline] [--collection <NOM>]
+      Exécute le jeu d'évaluation Golden Dataset (garde-fous déterministes avec --offline,
+      ou sondes RAG complètes sur Albert API).
 
 VARIABLES D'ENVIRONNEMENT :
   ALBERT_API_KEY    Jeton Bearer obtenu sur https://ia.numerique.gouv.fr (ProConnect)
@@ -217,6 +222,50 @@ async fn main() -> Result<()> {
                 i += 1;
             }
             serve_web_ui(client, port, collection).await
+        }
+        "eval" => {
+            let mut offline = false;
+            let mut collection = DEFAULT_COLLECTION_NAME.to_string();
+            let mut i = 1usize;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--offline" => offline = true,
+                    "--collection" => {
+                        i += 1;
+                        collection = args
+                            .get(i)
+                            .ok_or_else(|| anyhow!("Valeur manquante après --collection"))?
+                            .clone();
+                    }
+                    other => return Err(anyhow!("Option inconnue: {}", other)),
+                }
+                i += 1;
+            }
+            let off_rep = run_offline_golden_eval();
+            println!(
+                "Golden Eval (hors-ligne / déterministe) : {}/{} réussi(s)",
+                off_rep.passed, off_rep.total
+            );
+            for line in &off_rep.details {
+                println!("  {}", line);
+            }
+            if off_rep.passed < off_rep.total {
+                return Err(anyhow!("Échec du jeu d'évaluation hors-ligne."));
+            }
+            if !offline {
+                let live_rep = run_live_golden_eval(&client, &collection).await?;
+                println!(
+                    "\nGolden Eval (Albert API live sur '{}') : {}/{} conforme(s)",
+                    collection, live_rep.passed, live_rep.total
+                );
+                for line in &live_rep.details {
+                    println!("  {}", line);
+                }
+                if live_rep.passed < live_rep.total {
+                    return Err(anyhow!("Certaines sondes Golden Eval live nécessitent vérification."));
+                }
+            }
+            Ok(())
         }
         other => Err(anyhow!(
             "Sous-commande inconnue '{}'. Lancez `saps_harvester --help`.",

@@ -22,8 +22,12 @@ use std::sync::Mutex;
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
+const KEYCHAIN_SERVICE: &str = "fr.univ-toulouse.saps-ut.albert-api-key";
+const KEYCHAIN_ACCOUNT: &str = "saps-ut";
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct DesktopConfig {
+    #[serde(default)]
     api_key: String,
     collection: String,
     #[serde(default)]
@@ -34,11 +38,13 @@ struct DesktopConfig {
 struct DesktopConfigView {
     has_api_key: bool,
     api_key_masked: String,
+    api_key_storage: String,
     collection: String,
     ut_drive_url: String,
     data_dir: String,
     has_local_data: bool,
     has_ut_data: bool,
+    harvested_at: Option<String>,
     app_info: AppInfo,
 }
 
@@ -47,6 +53,182 @@ struct AppState {
     config_path: PathBuf,
     app_data_dir: PathBuf,
     config: Mutex<DesktopConfig>,
+    storage_mode: Mutex<String>,
+}
+
+#[cfg(unix)]
+fn enforce_private_file_mode(path: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Ok(meta) = fs::metadata(path) {
+        let mut perms = meta.permissions();
+        perms.set_mode(0o600);
+        let _ = fs::set_permissions(path, perms);
+    }
+}
+
+#[cfg(not(unix))]
+fn enforce_private_file_mode(_path: &Path) {}
+
+#[cfg(target_os = "macos")]
+fn os_store_api_key(key: &str, _config_dir: &Path) -> Option<&'static str> {
+    let status = Command::new("/usr/bin/security")
+        .args([
+            "add-generic-password",
+            "-U",
+            "-a",
+            KEYCHAIN_ACCOUNT,
+            "-s",
+            KEYCHAIN_SERVICE,
+            "-w",
+            key,
+        ])
+        .status()
+        .ok()?;
+    if status.success() {
+        Some("Trousseau macOS (Keychain)")
+    } else {
+        None
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn os_load_api_key(_config_dir: &Path) -> Option<(String, &'static str)> {
+    let out = Command::new("/usr/bin/security")
+        .args([
+            "find-generic-password",
+            "-w",
+            "-a",
+            KEYCHAIN_ACCOUNT,
+            "-s",
+            KEYCHAIN_SERVICE,
+        ])
+        .output()
+        .ok()?;
+    if out.status.success() {
+        let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !s.is_empty() {
+            return Some((s, "Trousseau macOS (Keychain)"));
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn os_store_api_key(key: &str, config_dir: &Path) -> Option<&'static str> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let out = Command::new("powershell")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$sec = ConvertTo-SecureString $env:SAPS_KEY_IN -AsPlainText -Force; ConvertFrom-SecureString $sec",
+        ])
+        .env("SAPS_KEY_IN", key)
+        .output()
+        .ok()?;
+    if out.status.success() {
+        let enc = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !enc.is_empty() {
+            let _ = fs::create_dir_all(config_dir);
+            if fs::write(config_dir.join("albert_key.dpapi"), enc).is_ok() {
+                return Some("Chiffrement DPAPI Windows (CurrentUser)");
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn os_load_api_key(config_dir: &Path) -> Option<(String, &'static str)> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let enc = fs::read_to_string(config_dir.join("albert_key.dpapi")).ok()?;
+    let trimmed = enc.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let out = Command::new("powershell")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args([
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "$sec = ConvertTo-SecureString $env:SAPS_KEY_ENC; $ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec); try { [Runtime.InteropServices.Marshal]::PtrToStringAuto($ptr) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr) }",
+        ])
+        .env("SAPS_KEY_ENC", trimmed)
+        .output()
+        .ok()?;
+    if out.status.success() {
+        let plain = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !plain.is_empty() {
+            return Some((plain, "Chiffrement DPAPI Windows (CurrentUser)"));
+        }
+    }
+    None
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn os_store_api_key(key: &str, config_dir: &Path) -> Option<&'static str> {
+    if let Ok(mut child) = Command::new("secret-tool")
+        .args([
+            "store",
+            "--label=SAPS-UT Albert API Key",
+            "service",
+            KEYCHAIN_SERVICE,
+            "account",
+            KEYCHAIN_ACCOUNT,
+        ])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+    {
+        use std::io::Write;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(key.as_bytes());
+        }
+        if let Ok(status) = child.wait() {
+            if status.success() {
+                return Some("Secret Service Linux (secret-tool)");
+            }
+        }
+    }
+    let _ = fs::create_dir_all(config_dir);
+    let sec_path = config_dir.join("albert_key.secret");
+    if fs::write(&sec_path, key).is_ok() {
+        enforce_private_file_mode(&sec_path);
+        return Some("Fichier protégé (chmod 0600)");
+    }
+    None
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn os_load_api_key(config_dir: &Path) -> Option<(String, &'static str)> {
+    if let Ok(out) = Command::new("secret-tool")
+        .args([
+            "lookup",
+            "service",
+            KEYCHAIN_SERVICE,
+            "account",
+            KEYCHAIN_ACCOUNT,
+        ])
+        .output()
+    {
+        if out.status.success() {
+            let val = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !val.is_empty() {
+                return Some((val, "Secret Service Linux (secret-tool)"));
+            }
+        }
+    }
+    let sec_path = config_dir.join("albert_key.secret");
+    if let Ok(val) = fs::read_to_string(&sec_path) {
+        let trimmed = val.trim().to_string();
+        if !trimmed.is_empty() {
+            return Some((trimmed, "Fichier protégé (chmod 0600)"));
+        }
+    }
+    None
 }
 
 fn load_key_from_instance_script() -> Option<String> {
@@ -146,10 +328,26 @@ fn mask_key(key: &str) -> String {
     }
 }
 
+fn read_local_harvest_date(out_dir: &Path) -> Option<String> {
+    let raw = fs::read_to_string(out_dir.join("albert_harvest_meta.json")).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    v["harvested_at"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+}
+
 #[tauri::command]
 fn get_desktop_config(state: State<'_, AppState>) -> DesktopConfigView {
     eprintln!("[SAPS-UT] IPC get_desktop_config");
     let key = effective_api_key(None, &state);
+    let storage = state
+        .storage_mode
+        .lock()
+        .ok()
+        .map(|s| s.clone())
+        .unwrap_or_else(|| "Configuration locale".to_string());
     let collection = state
         .config
         .lock()
@@ -161,15 +359,18 @@ fn get_desktop_config(state: State<'_, AppState>) -> DesktopConfigView {
     let has_local_data = out_dir.join("albert_laboratoires.json").exists();
     let has_ut_data = out_dir.join("albert_ut_competences.json").exists();
     let ut_drive_url = effective_ut_drive_url(None, &state).unwrap_or_default();
+    let harvested_at = read_local_harvest_date(&out_dir);
 
     DesktopConfigView {
         has_api_key: key.is_some(),
         api_key_masked: key.as_deref().map(mask_key).unwrap_or_default(),
+        api_key_storage: storage,
         collection,
         ut_drive_url,
         data_dir: out_dir.display().to_string(),
         has_local_data,
         has_ut_data,
+        harvested_at,
         app_info: get_app_info(),
     }
 }
@@ -181,6 +382,11 @@ fn save_desktop_config(
     ut_drive_url: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<DesktopConfigView, String> {
+    let config_dir = state
+        .config_path
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .to_path_buf();
     {
         let mut guard = state.config.lock().map_err(|e| e.to_string())?;
         if let Some(k) = api_key {
@@ -198,11 +404,22 @@ fn save_desktop_config(
         if let Some(u) = ut_drive_url {
             guard.ut_drive_url = Some(u.trim().to_string());
         }
-        if let Some(parent) = state.config_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&config_dir).map_err(|e| e.to_string())?;
+
+        let mut disk_cfg = guard.clone();
+        if !guard.api_key.trim().is_empty() {
+            if let Some(mode_label) = os_store_api_key(guard.api_key.trim(), &config_dir) {
+                disk_cfg.api_key.clear();
+                if let Ok(mut st) = state.storage_mode.lock() {
+                    *st = mode_label.to_string();
+                }
+            } else if let Ok(mut st) = state.storage_mode.lock() {
+                *st = "Fichier config.json (chmod 0600)".to_string();
+            }
         }
-        let serialized = serde_json::to_string_pretty(&*guard).map_err(|e| e.to_string())?;
+        let serialized = serde_json::to_string_pretty(&disk_cfg).map_err(|e| e.to_string())?;
         fs::write(&state.config_path, serialized).map_err(|e| e.to_string())?;
+        enforce_private_file_mode(&state.config_path);
     }
     Ok(get_desktop_config(state))
 }
@@ -428,7 +645,7 @@ fn main() {
                 .app_data_dir()
                 .unwrap_or_else(|_| PathBuf::from("."));
             let config_path = config_dir.join("config.json");
-            let initial_config = if config_path.exists() {
+            let mut initial_config = if config_path.exists() {
                 read_saved_config(&config_path)
             } else if let Some(legacy_path) = config_dir
                 .parent()
@@ -440,11 +657,36 @@ fn main() {
                 read_saved_config(&config_path)
             };
 
+            let mut storage_mode = "Non configurée".to_string();
+            if !initial_config.api_key.trim().is_empty() {
+                // Migration automatique d'une ancienne clé stockée en clair vers le trousseau OS
+                if let Some(mode_label) =
+                    os_store_api_key(initial_config.api_key.trim(), &config_dir)
+                {
+                    storage_mode = mode_label.to_string();
+                    let mut clean_cfg = initial_config.clone();
+                    clean_cfg.api_key.clear();
+                    if fs::create_dir_all(&config_dir).is_ok() {
+                        if let Ok(serialized) = serde_json::to_string_pretty(&clean_cfg) {
+                            let _ = fs::write(&config_path, serialized);
+                            enforce_private_file_mode(&config_path);
+                        }
+                    }
+                } else {
+                    storage_mode = "Fichier config.json (chmod 0600)".to_string();
+                    enforce_private_file_mode(&config_path);
+                }
+            } else if let Some((loaded_key, mode_label)) = os_load_api_key(&config_dir) {
+                initial_config.api_key = loaded_key;
+                storage_mode = mode_label.to_string();
+            }
+
             app.manage(AppState {
                 client,
                 config_path,
                 app_data_dir,
                 config: Mutex::new(initial_config),
+                storage_mode: Mutex::new(storage_mode),
             });
             Ok(())
         })

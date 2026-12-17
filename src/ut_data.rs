@@ -1179,6 +1179,87 @@ fn parse_drev_pdf(path: &Path, pdftotext_bin: &str) -> Result<DrevUnit> {
     })
 }
 
+const DREV_MAX_CHUNK_CHARS: usize = 1900;
+
+/// Découpe proprement un texte DReV long en plusieurs sous-fiches cohérentes en conservant l'en-tête sur chaque partie.
+fn split_drev_document_parts(header: &str, body: &str, max_chars: usize) -> Vec<String> {
+    let clean_header = header.trim();
+    let clean_body = body.trim();
+    let full = if clean_body.is_empty() {
+        clean_header.to_string()
+    } else {
+        format!("{} {}", clean_header, clean_body)
+    };
+    if full.chars().count() <= max_chars || clean_body.is_empty() {
+        return vec![full];
+    }
+
+    let overhead = clean_header.chars().count() + 18; // réserve pour "[Partie x/y] "
+    let budget = max_chars.saturating_sub(overhead).max(400);
+
+    let mut chunks: Vec<String> = Vec::new();
+    let mut rest = clean_body;
+    while !rest.is_empty() {
+        if rest.chars().count() <= budget {
+            chunks.push(rest.trim().to_string());
+            break;
+        }
+        let byte_limit = rest
+            .char_indices()
+            .nth(budget)
+            .map(|(i, _)| i)
+            .unwrap_or(rest.len());
+        let window = &rest[..byte_limit];
+        let cut = window
+            .rfind(". ")
+            .map(|p| p + 1)
+            .or_else(|| window.rfind(" || ").map(|p| p + 3))
+            .or_else(|| window.rfind(" ; ").map(|p| p + 2))
+            .or_else(|| window.rfind(' '))
+            .filter(|&p| p >= byte_limit / 3)
+            .unwrap_or(byte_limit);
+
+        let piece = rest[..cut].trim();
+        if !piece.is_empty() {
+            chunks.push(piece.to_string());
+        }
+        rest = rest[cut..].trim_start();
+    }
+
+    if chunks.len() <= 1 {
+        return vec![full];
+    }
+    let total = chunks.len();
+    chunks
+        .into_iter()
+        .enumerate()
+        .map(|(i, part)| format!("{} [Partie {}/{}] {}", clean_header, i + 1, total, part))
+        .collect()
+}
+
+fn push_split_drev_docs(
+    docs: &mut Vec<AlbertDocument>,
+    base_id: String,
+    header: &str,
+    body: &str,
+    metadata: Value,
+) {
+    let parts = split_drev_document_parts(header, body, DREV_MAX_CHUNK_CHARS);
+    let total = parts.len();
+    for (idx, text) in parts.into_iter().enumerate() {
+        let doc_id = if total == 1 {
+            base_id.clone()
+        } else {
+            format!("{}_p{}", base_id, idx + 1)
+        };
+        docs.push(AlbertDocument {
+            id: doc_id,
+            text,
+            metadata: metadata.clone(),
+        });
+    }
+}
+
 fn build_ut_competence_docs(units: &[DrevUnit]) -> Vec<AlbertDocument> {
     let mut docs = Vec::new();
 
@@ -1201,8 +1282,8 @@ fn build_ut_competence_docs(units: &[DrevUnit]) -> Vec<AlbertDocument> {
             .collect::<Vec<_>>()
             .join(" ; ");
 
-        let overview_text = format!(
-            "Fiche de compétences scientifiques UT (DReV) — Unité : {} ({}, RNSR : {}, {}). Directoire : {}, Pôle UT : {}. Direction : {}. Localisation : {}. Statut validation : {}. Présentation : {}. Équipes / Axes et responsables : {}.{}",
+        let overview_header = format!(
+            "Fiche de compétences scientifiques UT (DReV) — Unité : {} ({}, RNSR : {}, {}). Directoire : {}, Pôle UT : {}. Direction : {}. Localisation : {}. Statut validation : {}.",
             unit.acronym,
             unit.full_name,
             unit.rnsr,
@@ -1212,6 +1293,9 @@ fn build_ut_competence_docs(units: &[DrevUnit]) -> Vec<AlbertDocument> {
             unit.direction,
             unit.localisation,
             val_str,
+        );
+        let overview_body = format!(
+            "Présentation : {}. Équipes / Axes et responsables : {}.{}",
             unit.presentation_fr,
             sub_summary,
             if unit.focus_tes.is_empty() {
@@ -1221,10 +1305,12 @@ fn build_ut_competence_docs(units: &[DrevUnit]) -> Vec<AlbertDocument> {
             }
         );
 
-        docs.push(AlbertDocument {
-            id: format!("ut_unit_{}_{}", unit.acronym, unit.rnsr),
-            text: overview_text,
-            metadata: json!({
+        push_split_drev_docs(
+            &mut docs,
+            format!("ut_unit_{}_{}", unit.acronym, unit.rnsr),
+            &overview_header,
+            &overview_body,
+            json!({
                 "entity_type": "ut_fiche_competence",
                 "lab_acronym": unit.acronym,
                 "rnsr": unit.rnsr,
@@ -1234,7 +1320,7 @@ fn build_ut_competence_docs(units: &[DrevUnit]) -> Vec<AlbertDocument> {
                 "direction": unit.direction,
                 "source_ut": "DReV ProjetCarto UT"
             }),
-        });
+        );
 
         for sub in &unit.substructures {
             if sub.text_fr.is_empty() && sub.keywords_fr.is_empty() && sub.responsables.is_empty() {
@@ -1249,8 +1335,8 @@ fn build_ut_competence_docs(units: &[DrevUnit]) -> Vec<AlbertDocument> {
                 sub.responsables.join(", ")
             };
 
-            let sub_text = format!(
-                "Fiche compétences scientifiques UT (DReV) — Laboratoire {} (RNSR : {}, {}, Pôle UT : {}). Sous-structure ({}) : {} ({}). Responsable(s) : {}. Direction unité : {}. Statut fiche : {}. Compétences scientifiques : {}. Mots-clés FR : {}. Mots-clés EN : {}. Sous-panels HCERES : {}.",
+            let sub_header = format!(
+                "Fiche compétences scientifiques UT (DReV) — Laboratoire {} (RNSR : {}, {}, Pôle UT : {}). Sous-structure ({}) : {} ({}). Responsable(s) : {}. Direction unité : {}. Statut fiche : {}.",
                 unit.acronym,
                 unit.rnsr,
                 unit.labellisation,
@@ -1261,16 +1347,21 @@ fn build_ut_competence_docs(units: &[DrevUnit]) -> Vec<AlbertDocument> {
                 resp_str,
                 unit.direction,
                 val_str,
+            );
+            let sub_body = format!(
+                "Compétences scientifiques : {}. Mots-clés FR : {}. Mots-clés EN : {}. Sous-panels HCERES : {}.",
                 sub.text_fr,
                 kw_fr_str,
                 kw_en_str,
                 panels_str
             );
 
-            docs.push(AlbertDocument {
-                id: format!("ut_sub_{}_{}", unit.acronym, sub.code),
-                text: sub_text,
-                metadata: json!({
+            push_split_drev_docs(
+                &mut docs,
+                format!("ut_sub_{}_{}", unit.acronym, sub.code),
+                &sub_header,
+                &sub_body,
+                json!({
                     "entity_type": "ut_fiche_competence",
                     "lab_acronym": unit.acronym,
                     "rnsr": unit.rnsr,
@@ -1280,21 +1371,27 @@ fn build_ut_competence_docs(units: &[DrevUnit]) -> Vec<AlbertDocument> {
                     "validation_statut": val_str,
                     "source_ut": "DReV ProjetCarto UT"
                 }),
-            });
+            );
         }
 
         if !unit.tech_skills.is_empty() {
-            let tech_text = format!(
-                "Plateformes et compétences techniques UT (DReV) — Laboratoire {} (RNSR : {}, Direction : {}). Équipements / plateaux techniques : {}",
+            let tech_header = format!(
+                "Plateformes et compétences techniques UT (DReV) — Laboratoire {} (RNSR : {}, Direction : {}, Statut validation : {}).",
                 unit.acronym,
                 unit.rnsr,
                 unit.direction,
+                val_str,
+            );
+            let tech_body = format!(
+                "Équipements / plateaux techniques : {}",
                 unit.tech_skills.join(" || ")
             );
-            docs.push(AlbertDocument {
-                id: format!("ut_tech_{}_{}", unit.acronym, unit.rnsr),
-                text: tech_text,
-                metadata: json!({
+            push_split_drev_docs(
+                &mut docs,
+                format!("ut_tech_{}_{}", unit.acronym, unit.rnsr),
+                &tech_header,
+                &tech_body,
+                json!({
                     "entity_type": "ut_fiche_competence",
                     "lab_acronym": unit.acronym,
                     "rnsr": unit.rnsr,
@@ -1302,7 +1399,7 @@ fn build_ut_competence_docs(units: &[DrevUnit]) -> Vec<AlbertDocument> {
                     "validation_statut": val_str,
                     "source_ut": "DReV Compétences techniques UT"
                 }),
-            });
+            );
         }
     }
 
@@ -2226,5 +2323,19 @@ mod tests {
         assert_eq!(rows[0].expert_id_hal.as_deref(), Some("camille-dupont"));
         assert_eq!(rows[0].themes, "Hydrologie urbaine");
         assert!(rows[0].available_for_expertise);
+    }
+
+    #[test]
+    fn test_split_long_drev_document_preserves_header() {
+        let header = "Fiche compétences UT (DReV) — GET (RNSR : 201119478D). Statut validation : Validée par l'unité.";
+        let sentence = "Analyse hydrogéochimique et modélisation des ressources en eau souterraines dans le bassin Adour-Garonne. ";
+        let long_body = sentence.repeat(30); // ~3150 caractères
+        let parts = split_drev_document_parts(header, &long_body, 1900);
+        assert!(parts.len() >= 2);
+        for (idx, part) in parts.iter().enumerate() {
+            assert!(part.contains("201119478D"));
+            assert!(part.contains(&format!("[Partie {}/{}]", idx + 1, parts.len())));
+            assert!(part.chars().count() <= 1900);
+        }
     }
 }

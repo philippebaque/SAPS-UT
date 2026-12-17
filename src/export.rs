@@ -21,6 +21,36 @@ fn reliability_precaution_text(extended: bool) -> &'static str {
     }
 }
 
+fn audit_status_label(status: Option<&str>) -> &'static str {
+    match status.unwrap_or("verified") {
+        "verified" | "" => "Vérifié (passe 2 openweight-medium réussie)",
+        "abstained" => "Abstention préventive (pertinence insuffisante)",
+        "fallback_short" => "Audit abrégé (repli sur brouillon contrôlé)",
+        "fallback_error" => "Audit passe 2 indisponible (contrôle algorithmique actif)",
+        _ => "Contrôlé",
+    }
+}
+
+fn reliability_precaution_summary(payload: &ExportPayload) -> String {
+    let mut parts = vec![reliability_precaution_text(payload.extended).to_string()];
+    parts.push(format!(
+        "Statut d'audit : {}.",
+        audit_status_label(payload.audit_status.as_deref())
+    ));
+    if let Some(ref d) = payload.harvest_date {
+        if !d.trim().is_empty() {
+            parts.push(format!("Corpus moissonné le {}.", d.trim()));
+        }
+    }
+    if !payload.ungrounded_identifiers.is_empty() {
+        parts.push(format!(
+            "Attention : identifiant(s)/montant(s) signalé(s) pour vérification manuelle ({}).",
+            payload.ungrounded_identifiers.join(", ")
+        ));
+    }
+    parts.join(" ")
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct ExportPayload {
     pub role: String,
@@ -35,6 +65,12 @@ pub struct ExportPayload {
     pub answer: String,
     #[serde(default)]
     pub sources: Vec<AlbertSource>,
+    #[serde(default)]
+    pub audit_status: Option<String>,
+    #[serde(default)]
+    pub ungrounded_identifiers: Vec<String>,
+    #[serde(default)]
+    pub harvest_date: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -679,6 +715,11 @@ fn source_summary_label(idx: usize, src: &AlbertSource) -> String {
     if let Some(c) = meta["code_projet_anr"].as_str().filter(|s| !s.is_empty()) {
         tags.push(c.to_string());
     }
+    if let Some(sc) = src.score {
+        if (0.0..=1.0).contains(&sc) {
+            tags.push(format!("Pertinence: {:.0}%", sc * 100.0));
+        }
+    }
     if let Some(b) = meta["has_anr_saps"].as_bool() {
         tags.push(format!("has_anr_saps: {}", b));
     }
@@ -722,7 +763,7 @@ pub fn export_markdown(payload: &ExportPayload) -> Vec<u8> {
     out.push_str(&format!(
         "---\n\n> **{} :** {}\n\n",
         RELIABILITY_PRECAUTION_TITLE,
-        reliability_precaution_text(payload.extended)
+        reliability_precaution_summary(payload)
     ));
 
     if !payload.sources.is_empty() {
@@ -1018,7 +1059,7 @@ pub fn export_odt(payload: &ExportPayload) -> Result<Vec<u8>> {
     body_xml.push_str(&format!(
         "<text:p text:style-name=\"ReliabilityBox\"><text:span text:style-name=\"Bold\">{} :</text:span> {}</text:p>\n",
         xml_escape(RELIABILITY_PRECAUTION_TITLE),
-        xml_escape(reliability_precaution_text(payload.extended))
+        xml_escape(&reliability_precaution_summary(payload))
     ));
 
     if !payload.sources.is_empty() {
@@ -1726,11 +1767,8 @@ pub fn export_pdf(payload: &ExportPayload) -> Result<Vec<u8>> {
 
     // Précautions méthodologiques et fiabilité anti-hallucination
     {
-        let rel_lines = wrap_text(
-            reliability_precaution_text(payload.extended),
-            CONTENT_W - 22.0,
-            8.8,
-        );
+        let rel_summary = reliability_precaution_summary(payload);
+        let rel_lines = wrap_text(&rel_summary, CONTENT_W - 22.0, 8.8);
         let rel_h = 14.0 + 13.5 + (rel_lines.len() as f32 * 11.8);
         pdf.y -= 4.0;
         pdf.ensure_space(rel_h + 8.0);
@@ -1917,7 +1955,11 @@ mod tests {
                     "lab_name": "IRIT",
                     "rnsr": "200317720R"
                 }),
+                score: Some(0.89),
             }],
+            audit_status: Some("verified".to_string()),
+            ungrounded_identifiers: vec![],
+            harvest_date: Some("2026-12-17 15:00 UTC".to_string()),
         }
     }
 
@@ -2001,6 +2043,9 @@ mod tests {
             title: title.map(str::to_string),
             answer: String::new(),
             sources: vec![],
+            audit_status: None,
+            ungrounded_identifiers: vec![],
+            harvest_date: None,
         };
 
         assert_eq!(

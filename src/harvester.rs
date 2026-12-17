@@ -1,5 +1,5 @@
 use crate::albert::{save_prompts_json, AlbertDocument};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use anyhow::{Context, Result};
 use futures::stream::{self, StreamExt};
 use regex::Regex;
@@ -1245,7 +1245,7 @@ fn build_albert_documents(
     (lab_chunks, researcher_chunks, saps_chunks, territorial_chunks)
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HarvestSummary {
     pub labs: usize,
     pub researchers: usize,
@@ -1253,7 +1253,32 @@ pub struct HarvestSummary {
     pub deliberations: usize,
     pub ut_units: usize,
     pub ut_experts: usize,
+    #[serde(default)]
+    pub harvested_at: String,
     pub output_dir: String,
+}
+
+/// Convertit un timestamp UNIX (secondes UTC) en chaîne lisible (`YYYY-MM-DD HH:MM UTC`, `YYYY-MM-DD`).
+pub fn format_utc_timestamp(epoch_secs: u64) -> (String, String) {
+    let secs_of_day = epoch_secs % 86_400;
+    let hour = secs_of_day / 3_600;
+    let minute = (secs_of_day % 3_600) / 60;
+
+    // Algorithme civil-from-days (Howard Hinnant)
+    let z = (epoch_secs / 86_400) as i64 + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if month <= 2 { 1 } else { 0 };
+
+    let full = format!("{:04}-{:02}-{:02} {:02}:{:02} UTC", year, month, day, hour, minute);
+    let short = format!("{:04}-{:02}-{:02}", year, month, day);
+    (full, short)
 }
 
 fn resolve_default_ut_drive_url() -> Option<String> {
@@ -1380,24 +1405,49 @@ pub async fn run_harvest_with_ut_url(
         }
     }
 
-    println!(
-        "Terminé : {} labos, {} chercheurs, {} projets SAPS, {} délibérations, {} unités DReV UT, {} experts UT générés dans {}/ (+ albert_prompts.json).",
-        lab_chunks.len(),
-        researcher_chunks.len(),
-        saps_chunks.len(),
-        territorial_chunks.len(),
-        ut_units,
-        ut_experts,
-        output_dir.display()
-    );
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let (harvested_at, harvested_date_short) = format_utc_timestamp(now_secs);
 
-    Ok(HarvestSummary {
+    let summary = HarvestSummary {
         labs: lab_chunks.len(),
         researchers: researcher_chunks.len(),
         saps_projects: saps_chunks.len(),
         deliberations: territorial_chunks.len(),
         ut_units,
         ut_experts,
+        harvested_at: harvested_at.clone(),
         output_dir: output_dir.display().to_string(),
-    })
+    };
+
+    let meta_json = json!({
+        "harvested_at": harvested_at,
+        "harvested_date_short": harvested_date_short,
+        "labs": summary.labs,
+        "researchers": summary.researchers,
+        "saps_projects": summary.saps_projects,
+        "deliberations": summary.deliberations,
+        "ut_units": summary.ut_units,
+        "ut_experts": summary.ut_experts,
+    });
+    fs::write(
+        output_dir.join("albert_harvest_meta.json"),
+        serde_json::to_string_pretty(&meta_json)?,
+    )?;
+
+    println!(
+        "Terminé ({}) : {} labos, {} chercheurs, {} projets SAPS, {} délibérations, {} unités DReV UT, {} experts UT générés dans {}/ (+ albert_prompts.json).",
+        summary.harvested_at,
+        summary.labs,
+        summary.researchers,
+        summary.saps_projects,
+        summary.deliberations,
+        summary.ut_units,
+        summary.ut_experts,
+        output_dir.display()
+    );
+
+    Ok(summary)
 }

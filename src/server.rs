@@ -1,14 +1,19 @@
 use crate::albert::{
     get_collection_status, query_albert_rag_with_progress, query_albert_rag_with_scope,
+    AlbertRagResult,
 };
 use crate::export::{
     export_markdown, export_odt, export_pdf, suggest_export_filename, ExportFormat, ExportPayload,
 };
+use crate::harvester::format_utc_timestamp;
 use crate::updater::{check_latest_release, get_app_info};
 use anyhow::{Context, Result};
 use reqwest::Client;
 use serde::Deserialize;
 use serde_json::json;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -19,6 +24,51 @@ const APP_JS: &str = include_str!("../ui/app.js");
 const FAVICON_SVG: &str = include_str!("../ui/favicon.svg");
 const UT_LOGO_PNG: &[u8] = include_bytes!("../ui/ut-logo.png");
 const MAX_REQUEST_BYTES: usize = 1024 * 1024;
+const MAX_ASK_PER_MINUTE: usize = 12;
+
+type RateLimiterState = Arc<Mutex<HashMap<String, VecDeque<Instant>>>>;
+
+fn check_rate_limit(limiter: &RateLimiterState, client_ip: &str) -> bool {
+    let now = Instant::now();
+    let window = Duration::from_secs(60);
+    let Ok(mut guard) = limiter.lock() else {
+        return true;
+    };
+    let q = guard.entry(client_ip.to_string()).or_default();
+    while let Some(&front) = q.front() {
+        if now.duration_since(front) > window {
+            q.pop_front();
+        } else {
+            break;
+        }
+    }
+    if q.len() >= MAX_ASK_PER_MINUTE {
+        return false;
+    }
+    q.push_back(now);
+    true
+}
+
+fn log_rag_audit(client_ip: &str, endpoint: &str, res: &AlbertRagResult) {
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let (ts, _) = format_utc_timestamp(now_secs);
+    eprintln!(
+        "[AUDIT] ts=\"{}\" ip={} endpoint={} role={} extended={} collection={} audit={} abstained={} ungrounded={} sources={}",
+        ts,
+        client_ip,
+        endpoint,
+        res.role,
+        res.extended,
+        res.collection_id,
+        res.audit_status,
+        res.abstained,
+        res.ungrounded_identifiers.len(),
+        res.sources.len()
+    );
+}
 
 #[derive(Deserialize)]
 struct AskRequest {
@@ -65,7 +115,10 @@ async fn write_http_response(
     write_http_response_with_headers(stream, status, content_type, "", body).await
 }
 
-async fn read_http_request(stream: &mut TcpStream) -> Result<(String, String, Vec<u8>)> {
+async fn read_http_request(
+    stream: &mut TcpStream,
+    peer_ip: &str,
+) -> Result<(String, String, String, Vec<u8>)> {
     let mut buf = Vec::with_capacity(4096);
     let mut chunk = [0u8; 2048];
     let header_end;
@@ -93,12 +146,25 @@ async fn read_http_request(stream: &mut TcpStream) -> Result<(String, String, Ve
     let raw_path = parts.next().unwrap_or("/");
     let path = raw_path.split('?').next().unwrap_or("/").to_string();
 
-    let content_length: usize = lines
-        .filter_map(|l| l.split_once(':'))
-        .find(|(k, _)| k.trim().eq_ignore_ascii_case("content-length"))
-        .and_then(|(_, v)| v.trim().parse().ok())
-        .unwrap_or(0)
-        .min(MAX_REQUEST_BYTES);
+    let mut content_length: usize = 0;
+    let mut client_ip = peer_ip.to_string();
+    for line in lines {
+        if let Some((k, v)) = line.split_once(':') {
+            let key = k.trim();
+            if key.eq_ignore_ascii_case("content-length") {
+                content_length = v.trim().parse().unwrap_or(0).min(MAX_REQUEST_BYTES);
+            } else if key.eq_ignore_ascii_case("x-real-ip") {
+                let ip = v.trim();
+                if !ip.is_empty() {
+                    client_ip = ip.to_string();
+                }
+            } else if key.eq_ignore_ascii_case("x-forwarded-for") && client_ip == peer_ip {
+                if let Some(first_ip) = v.split(',').next().map(str::trim).filter(|s| !s.is_empty()) {
+                    client_ip = first_ip.to_string();
+                }
+            }
+        }
+    }
 
     let mut body = buf[header_end..].to_vec();
     while body.len() < content_length {
@@ -110,15 +176,17 @@ async fn read_http_request(stream: &mut TcpStream) -> Result<(String, String, Ve
     }
     body.truncate(content_length);
 
-    Ok((method, path, body))
+    Ok((method, path, client_ip, body))
 }
 
 async fn handle_connection(
     mut stream: TcpStream,
+    peer_ip: String,
     client: Client,
     default_collection: String,
+    limiter: RateLimiterState,
 ) -> Result<()> {
-    let (method, path, body) = read_http_request(&mut stream).await?;
+    let (method, path, client_ip, body) = read_http_request(&mut stream, &peer_ip).await?;
 
     match (method.as_str(), path.as_str()) {
         ("GET", "/") | ("GET", "/index.html") => {
@@ -254,6 +322,13 @@ async fn handle_connection(
             }
         }
         ("POST", "/api/ask") => {
+            if !check_rate_limit(&limiter, &client_ip) {
+                let err = serde_json::to_vec(&json!({
+                    "error": format!("Limite de débit atteinte (max {} requêtes/min). Réessayez dans un instant.", MAX_ASK_PER_MINUTE)
+                }))?;
+                write_http_response(&mut stream, "429 Too Many Requests", "application/json; charset=utf-8", &err).await?;
+                return Ok(());
+            }
             let req: AskRequest = match serde_json::from_slice(&body) {
                 Ok(r) => r,
                 Err(e) => {
@@ -280,6 +355,7 @@ async fn handle_connection(
             let extended = req.extended.unwrap_or(false);
             match query_albert_rag_with_scope(&client, collection, role, question, extended).await {
                 Ok(res) => {
+                    log_rag_audit(&client_ip, "/api/ask", &res);
                     let json_bytes = serde_json::to_vec(&res)?;
                     write_http_response(
                         &mut stream,
@@ -302,6 +378,13 @@ async fn handle_connection(
             }
         }
         ("POST", "/api/ask-stream") => {
+            if !check_rate_limit(&limiter, &client_ip) {
+                let err = serde_json::to_vec(&json!({
+                    "error": format!("Limite de débit atteinte (max {} requêtes/min). Réessayez dans un instant.", MAX_ASK_PER_MINUTE)
+                }))?;
+                write_http_response(&mut stream, "429 Too Many Requests", "application/json; charset=utf-8", &err).await?;
+                return Ok(());
+            }
             let req: AskRequest = match serde_json::from_slice(&body) {
                 Ok(r) => r,
                 Err(e) => {
@@ -333,6 +416,7 @@ async fn handle_connection(
 
             let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
             let client_task = client.clone();
+            let audit_ip = client_ip.clone();
             tokio::spawn(async move {
                 let tx_prog = tx.clone();
                 let res = query_albert_rag_with_progress(
@@ -355,7 +439,10 @@ async fn handle_connection(
                 )
                 .await;
                 let final_line = match res {
-                    Ok(data) => json!({ "type": "result", "data": data }).to_string(),
+                    Ok(data) => {
+                        log_rag_audit(&audit_ip, "/api/ask-stream", &data);
+                        json!({ "type": "result", "data": data }).to_string()
+                    }
                     Err(e) => json!({ "type": "error", "error": e.to_string() }).to_string(),
                 };
                 let _ = tx.send(final_line);
@@ -401,12 +488,16 @@ pub async fn serve_web_ui(
     println!("  -> Collection par défaut : '{}'", default_collection);
     println!("  -> Ctrl+C pour arrêter.");
 
+    let limiter: RateLimiterState = Arc::new(Mutex::new(HashMap::new()));
+
     loop {
-        let (stream, _) = listener.accept().await?;
+        let (stream, peer) = listener.accept().await?;
+        let peer_ip = peer.ip().to_string();
         let client = client.clone();
         let collection = default_collection.clone();
+        let limiter = limiter.clone();
         tokio::spawn(async move {
-            if let Err(e) = handle_connection(stream, client, collection).await {
+            if let Err(e) = handle_connection(stream, peer_ip, client, collection, limiter).await {
                 eprintln!("[serve] Erreur requête HTTP: {}", e);
             }
         });
