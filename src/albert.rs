@@ -94,6 +94,63 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
     }
 }
 
+/// Découpe proprement un texte long en sous-blocs cohérents en conservant l'en-tête identifiant sur chaque partie.
+pub fn split_header_body_chunks(header: &str, body: &str, max_chars: usize) -> Vec<String> {
+    let clean_header = header.trim();
+    let clean_body = body.trim();
+    let full = if clean_body.is_empty() {
+        clean_header.to_string()
+    } else {
+        format!("{} {}", clean_header, clean_body)
+    };
+    if full.chars().count() <= max_chars || clean_body.is_empty() {
+        return vec![full];
+    }
+
+    let overhead = clean_header.chars().count() + 18;
+    let budget = max_chars.saturating_sub(overhead).max(400);
+
+    let mut chunks: Vec<String> = Vec::new();
+    let mut rest = clean_body;
+    while !rest.is_empty() {
+        if rest.chars().count() <= budget {
+            chunks.push(rest.trim().to_string());
+            break;
+        }
+        let byte_limit = rest
+            .char_indices()
+            .nth(budget)
+            .map(|(i, _)| i)
+            .unwrap_or(rest.len());
+        let window = &rest[..byte_limit];
+        let cut = window
+            .rfind(". ")
+            .map(|p| p + 1)
+            .or_else(|| window.rfind(" || ").map(|p| p + 3))
+            .or_else(|| window.rfind(" ; ").map(|p| p + 2))
+            .or_else(|| window.rfind(" | ").map(|p| p + 2))
+            .or_else(|| window.rfind(' '))
+            .filter(|&p| p >= byte_limit / 3)
+            .unwrap_or(byte_limit);
+
+        let piece = rest[..cut].trim();
+        if !piece.is_empty() {
+            chunks.push(piece.to_string());
+        }
+        rest = rest[cut..].trim_start();
+    }
+
+    if chunks.len() <= 1 {
+        return vec![full];
+    }
+    let total = chunks.len();
+    chunks
+        .into_iter()
+        .enumerate()
+        .map(|(i, part)| format!("{} [Partie {}/{}] {}", clean_header, i + 1, total, part))
+        .collect()
+}
+
 /// Convertit les métadonnées libres d'une fiche vers le schéma strict d'Albert (`Chunk.metadata`) :
 /// au plus 10 paires clé-valeur, valeurs scalaires uniquement (chaîne <= 255 car., nombre ou booléen).
 fn flatten_metadata_for_albert(doc: &AlbertDocument) -> Map<String, Value> {
@@ -614,6 +671,24 @@ pub struct AlbertSource {
     pub score: Option<f32>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ContactEntry {
+    pub name: String,
+    pub kind: String,
+    #[serde(default)]
+    pub unit: String,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub phone: Option<String>,
+    #[serde(default)]
+    pub website: Option<String>,
+    #[serde(default)]
+    pub id_hal: Option<String>,
+    #[serde(default)]
+    pub source_refs: Vec<usize>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct RagProgress {
     pub percent: u8,
@@ -631,6 +706,8 @@ pub struct AlbertRagResult {
     pub title: String,
     pub answer: String,
     pub sources: Vec<AlbertSource>,
+    #[serde(default)]
+    pub contacts: Vec<ContactEntry>,
     #[serde(default)]
     pub audit_status: String,
     #[serde(default)]
@@ -912,8 +989,7 @@ where
         base_prompt.to_string()
     };
 
-    on_progress(15, "Recherche hybride dans le socle scientifique…");
-    // Retry court si l'indexation asynchrone d'Albert vient tout juste de se terminer
+    on_progress(15, "Recherche hybride parallèle dans les corpus…");
     let mut candidates = Vec::new();
     for attempt in 0..3 {
         candidates =
@@ -934,156 +1010,106 @@ where
     }
 
     if !extended {
-        // Recherche par défaut : socle 100 % scientifique (exclusion stricte des délibérations Toulouse Métropole)
         candidates.retain(|(_, meta)| !is_territorial_chunk(meta));
-        if candidates.len() < 8 {
-            let mut seen: std::collections::HashSet<String> = candidates
-                .iter()
-                .map(|(c, _)| c.chars().take(180).collect())
-                .collect();
-            let sci_query = format!(
-                "{} laboratoire recherche expertise scientifique HAL ANR scanR",
-                question
-            );
-            if let Ok(extra_sci) = search_collection(
-                client,
-                &base_url,
-                &api_key,
-                collection_id,
-                &sci_query,
-                "hybrid",
-            )
-            .await
-            {
-                for item in extra_sci {
-                    if is_territorial_chunk(&item.1) {
-                        continue;
-                    }
-                    let sig: String = item.0.chars().take(180).collect();
-                    if seen.insert(sig) {
-                        candidates.push(item);
-                    }
-                }
-            }
-        }
     }
 
-    if is_ut_vision {
-        on_progress(24, "Complément fiches DReV & vivier d'experts UT…");
-        let mut seen: std::collections::HashSet<String> = candidates
-            .iter()
-            .map(|(c, _)| c.chars().take(180).collect())
-            .collect();
-        let ut_drev_query = format!(
-            "{} Mots-clés FR Mots-clés EN Sous-panels HCERES Directoire Pôle UT Statut validation Focus TES",
-            question
-        );
-        if let Ok(extra_drev) = search_collection(
-            client,
-            &base_url,
-            &api_key,
-            collection_id,
-            &ut_drev_query,
-            "hybrid",
-        )
-        .await
-        {
-            for item in extra_drev {
-                if !extended && is_territorial_chunk(&item.1) {
-                    continue;
-                }
-                let sig: String = item.0.chars().take(180).collect();
-                if seen.insert(sig) {
-                    candidates.push(item);
-                }
+    let mut seen: std::collections::HashSet<String> = candidates
+        .iter()
+        .map(|(c, _)| c.chars().take(180).collect())
+        .collect();
+    let mut push_unique = |target: &mut Vec<(String, Value)>, items: Vec<(String, Value)>, allow_terr: bool| {
+        for item in items {
+            if !allow_terr && is_territorial_chunk(&item.1) {
+                continue;
+            }
+            let sig: String = item.0.chars().take(180).collect();
+            if seen.insert(sig) {
+                target.push(item);
             }
         }
-        let drev_semantic_query = format!(
-            "{} Compétences scientifiques Focus Transition Écologique et Sociétale Plateformes Directoire Pôle UT",
-            question
-        );
-        if let Ok(extra_drev_sem) = search_collection(
-            client,
-            &base_url,
-            &api_key,
-            collection_id,
-            &drev_semantic_query,
-            "semantic",
-        )
-        .await
-        {
-            for item in extra_drev_sem {
-                if !extended && is_territorial_chunk(&item.1) {
-                    continue;
-                }
-                let sig: String = item.0.chars().take(180).collect();
-                if seen.insert(sig) {
-                    candidates.push(item);
-                }
-            }
-        }
-        let ut_expert_query = format!(
-            "{} expert volontaire UT enquête interne UT-EXP statut chercheur",
-            question
-        );
-        if let Ok(extra_exp) = search_collection(
-            client,
-            &base_url,
-            &api_key,
-            collection_id,
-            &ut_expert_query,
-            "hybrid",
-        )
-        .await
-        {
-            for item in extra_exp {
-                if !extended && is_territorial_chunk(&item.1) {
-                    continue;
-                }
-                let sig: String = item.0.chars().take(180).collect();
-                if seen.insert(sig) {
-                    candidates.push(item);
-                }
-            }
-        }
-    }
+    };
 
-    if extended {
-        on_progress(28, "Recherche des délibérations Toulouse Métropole…");
-        let mut seen: std::collections::HashSet<String> = candidates
-            .iter()
-            .map(|(c, _)| c.chars().take(180).collect())
-            .collect();
-        let metropole_query = format!(
-            "{} Délibération Toulouse Métropole DEL collectivité",
-            question
-        );
-        // Priorité à la collection territoriale dédiée `<collection> · Métropole`, avec repli collection principale
-        let terr_name = territorial_collection_name(collection_name);
-        let search_col_id = match find_existing_collection(client, &base_url, &api_key, &terr_name).await {
+    // Recherches complémentaires parallèles (DReV / Experts UT / Toulouse Métropole / date de corpus)
+    let sci_fallback_needed = !extended && candidates.len() < 8;
+    let sci_query = format!(
+        "{} laboratoire recherche expertise scientifique HAL ANR scanR",
+        question
+    );
+    let ut_drev_query = format!(
+        "{} Mots-clés FR Mots-clés EN Sous-panels HCERES Directoire Pôle UT Statut validation Focus TES",
+        question
+    );
+    let drev_semantic_query = format!(
+        "{} Compétences scientifiques Focus Transition Écologique et Sociétale Plateformes Directoire Pôle UT",
+        question
+    );
+    let ut_expert_query = format!(
+        "{} expert volontaire UT enquête interne UT-EXP statut chercheur",
+        question
+    );
+    let metropole_query = format!(
+        "{} Délibération Toulouse Métropole DEL collectivité",
+        question
+    );
+
+    let terr_name = territorial_collection_name(collection_name);
+    let terr_col_id = if extended {
+        match find_existing_collection(client, &base_url, &api_key, &terr_name).await {
             Ok(Some(tid)) => tid,
             _ => collection_id,
-        };
-        if let Ok(extra_delib) = search_collection(
-            client,
-            &base_url,
-            &api_key,
-            search_col_id,
-            &metropole_query,
-            "hybrid",
-        )
-        .await
-        {
-            for item in extra_delib {
-                let sig: String = item.0.chars().take(180).collect();
-                if seen.insert(sig) {
-                    candidates.push(item);
-                }
-            }
         }
+    } else {
+        collection_id
+    };
+
+    if is_ut_vision || extended || sci_fallback_needed {
+        on_progress(24, "Interrogation parallèle DReV, experts UT & sources complémentaires…");
     }
 
-    let harvest_date = fetch_collection_harvest_date(client, &base_url, &api_key, collection_id).await;
+    let (sci_res, drev_res, drev_sem_res, exp_res, delib_res, harvest_date) = tokio::join!(
+        async {
+            if sci_fallback_needed {
+                search_collection(client, &base_url, &api_key, collection_id, &sci_query, "hybrid").await.ok()
+            } else {
+                None
+            }
+        },
+        async {
+            if is_ut_vision {
+                search_collection(client, &base_url, &api_key, collection_id, &ut_drev_query, "hybrid").await.ok()
+            } else {
+                None
+            }
+        },
+        async {
+            if is_ut_vision {
+                search_collection(client, &base_url, &api_key, collection_id, &drev_semantic_query, "semantic").await.ok()
+            } else {
+                None
+            }
+        },
+        async {
+            if is_ut_vision {
+                search_collection(client, &base_url, &api_key, collection_id, &ut_expert_query, "hybrid").await.ok()
+            } else {
+                None
+            }
+        },
+        async {
+            if extended {
+                search_collection(client, &base_url, &api_key, terr_col_id, &metropole_query, "hybrid").await.ok()
+            } else {
+                None
+            }
+        },
+        fetch_collection_harvest_date(client, &base_url, &api_key, collection_id),
+    );
+
+    if let Some(items) = sci_res { push_unique(&mut candidates, items, extended); }
+    if let Some(items) = drev_res { push_unique(&mut candidates, items, extended); }
+    if let Some(items) = drev_sem_res { push_unique(&mut candidates, items, extended); }
+    if let Some(items) = exp_res { push_unique(&mut candidates, items, extended); }
+    if let Some(items) = delib_res { push_unique(&mut candidates, items, true); }
 
     if candidates.is_empty() {
         return Ok(AlbertRagResult {
@@ -1098,6 +1124,7 @@ where
                 collection_name, collection_id
             ),
             sources: Vec::new(),
+            contacts: Vec::new(),
             audit_status: "abstained".to_string(),
             ungrounded_identifiers: Vec::new(),
             abstained: true,
@@ -1106,8 +1133,10 @@ where
     }
 
     let top_n = 10usize;
-    on_progress(36, "Réordonnancement sémantique et contrôle de pertinence (rerank)…");
-    let docs_for_rerank: Vec<String> = candidates.iter().map(|(c, _)| c.clone()).collect();
+    let rerank_cap = candidates.len().min(60);
+    on_progress(36, "Réordonnancement sémantique intégral et filtrage de pertinence…");
+    let rerank_pool: Vec<(String, Value)> = candidates.iter().take(rerank_cap).cloned().collect();
+    let docs_for_rerank: Vec<String> = rerank_pool.iter().map(|(c, _)| c.clone()).collect();
     let rerank_res = client
         .post(format!("{}/rerank", base_url))
         .bearer_auth(&api_key)
@@ -1115,7 +1144,7 @@ where
             "query": question,
             "documents": docs_for_rerank,
             "model": "openweight-rerank",
-            "top_n": top_n
+            "top_n": docs_for_rerank.len()
         }))
         .send()
         .await;
@@ -1139,7 +1168,7 @@ where
                 })
                 .unwrap_or_default();
             if scored.is_empty() {
-                candidates
+                rerank_pool
                     .iter()
                     .take(top_n)
                     .map(|(c, m)| (c.clone(), m.clone(), None))
@@ -1148,12 +1177,12 @@ where
                 scored
                     .into_iter()
                     .filter_map(|(i, sc)| {
-                        candidates.get(i).map(|(c, m)| (c.clone(), m.clone(), sc))
+                        rerank_pool.get(i).map(|(c, m)| (c.clone(), m.clone(), sc))
                     })
                     .collect()
             }
         }
-        _ => candidates
+        _ => rerank_pool
             .iter()
             .take(top_n)
             .map(|(c, m)| (c.clone(), m.clone(), None))
@@ -1185,6 +1214,7 @@ where
                     .take(3)
                     .map(|(content, metadata, score)| AlbertSource { content, metadata, score })
                     .collect(),
+                contacts: Vec::new(),
                 audit_status: "abstained".to_string(),
                 ungrounded_identifiers: Vec::new(),
                 abstained: true,
@@ -1203,6 +1233,13 @@ where
         let is_delib = |(_, meta, _): &(String, Value, Option<f32>)| -> bool { is_territorial_chunk(meta) };
         let is_other_sci = |item: &(String, Value, Option<f32>)| -> bool {
             !is_drev(item) && !is_expert(item) && !is_delib(item)
+        };
+        // Plancher minimal pour les quotas afin d'éviter d'injecter des fiches hors sujet sous 8 %
+        let passes_quota_floor = |(_, _, sc): &&(String, Value, Option<f32>)| -> bool {
+            match *sc {
+                Some(s) if (0.0..=1.0).contains(&s) => s >= 0.08,
+                _ => true,
+            }
         };
 
         let mut balanced: Vec<(String, Value, Option<f32>)> = Vec::with_capacity(top_n);
@@ -1225,30 +1262,19 @@ where
             }
         };
 
-        let candidates_scored: Vec<(String, Value, Option<f32>)> = candidates
+        let merged_pool: Vec<&(String, Value, Option<f32>)> = ranked_items
             .iter()
-            .map(|(c, m)| (c.clone(), m.clone(), None))
+            .filter(|item| extended || !is_delib(item))
             .collect();
-        let mut merged_pool: Vec<&(String, Value, Option<f32>)> = Vec::new();
-        for item in &ranked_items {
-            if extended || !is_delib(item) {
-                merged_pool.push(item);
-            }
-        }
-        for item in &candidates_scored {
-            if extended || !is_delib(item) {
-                merged_pool.push(item);
-            }
-        }
 
         let drev_pool: Vec<&(String, Value, Option<f32>)> =
-            merged_pool.iter().copied().filter(|x| is_drev(x)).collect();
+            merged_pool.iter().copied().filter(|x| is_drev(x) && passes_quota_floor(x)).collect();
         let expert_pool: Vec<&(String, Value, Option<f32>)> =
-            merged_pool.iter().copied().filter(|x| is_expert(x)).collect();
+            merged_pool.iter().copied().filter(|x| is_expert(x) && passes_quota_floor(x)).collect();
         let other_pool: Vec<&(String, Value, Option<f32>)> =
-            merged_pool.iter().copied().filter(|x| is_other_sci(x)).collect();
+            merged_pool.iter().copied().filter(|x| is_other_sci(x) && passes_quota_floor(x)).collect();
         let delib_pool: Vec<&(String, Value, Option<f32>)> =
-            merged_pool.iter().copied().filter(|x| is_delib(x)).collect();
+            merged_pool.iter().copied().filter(|x| is_delib(x) && passes_quota_floor(x)).collect();
 
         if is_ut_vision && extended {
             push_quota(&mut balanced, &mut chosen_sigs, &drev_pool, 3);
@@ -1261,7 +1287,7 @@ where
             push_quota(&mut balanced, &mut chosen_sigs, &other_pool, 3);
         } else if extended {
             let sci_pool: Vec<&(String, Value, Option<f32>)> =
-                merged_pool.iter().copied().filter(|x| !is_delib(x)).collect();
+                merged_pool.iter().copied().filter(|x| !is_delib(x) && passes_quota_floor(x)).collect();
             push_quota(&mut balanced, &mut chosen_sigs, &sci_pool, 7);
             push_quota(&mut balanced, &mut chosen_sigs, &delib_pool, 3);
         }
@@ -1271,6 +1297,7 @@ where
             ranked_items = balanced;
         }
     }
+    ranked_items.truncate(top_n);
 
     let selected: Vec<(String, Value)> = ranked_items
         .iter()
@@ -1337,16 +1364,21 @@ where
     )
     .await;
 
-    on_progress(95, "Contrôle algorithmique des identifiants & réserves…");
+    on_progress(95, "Contrôle algorithmique & carnet de contacts…");
     let (mut answer, ungrounded_identifiers) =
         apply_deterministic_rag_guards_with_report(&verified_answer, &selected, question, extended);
 
     if pass2_status != "verified" {
+        if !ungrounded_identifiers.is_empty() {
+            answer = annotate_ungrounded_tokens_inline(&answer, &ungrounded_identifiers);
+        }
         answer = format!(
             "> **Note d'audit :** la seconde passe automatique de vérification factuelle (`openweight-medium`) n'a pas pu s'exécuter complètement (`{}`). Les contrôles algorithmiques d'identifiants et de réserves ci-dessous ont toutefois été appliqués.\n\n{}",
             pass2_status, answer
         );
     }
+
+    let contacts = build_cited_contacts_index(&answer, &selected);
 
     let sources = ranked_items
         .into_iter()
@@ -1367,6 +1399,7 @@ where
         title,
         answer,
         sources,
+        contacts,
         audit_status: pass2_status.to_string(),
         ungrounded_identifiers,
         abstained: false,
@@ -1461,7 +1494,7 @@ pub async fn verify_and_correct_answer_with_auth(
                     "messages": [
                         {
                             "role": "system",
-                            "content": "Tu es un auditeur factuel strict pour l'Université de Toulouse (SAPS-UT).\nTa mission : relire un brouillon de réponse face aux extraits documentaires vérifiés et corriger toute hallucination sans ajouter de commentaire.\nRègles impératives :\n1. Délibérations locales : supprime tout titre de délibération, numéro (DEL-...) ou date qui ne figure pas mot pour mot dans les extraits (`deliberation_territoriale`) et remplace-le par « à rapprocher des délibérations en vigueur ».\n2. Chercheurs, unités, codes RNSR, codes `UT-EXP-xxx`, chiffres/budgets : supprime ou corrige tout élément absent des extraits.\n3. Données DReV non validées : si une source mentionne « Non validée par l'unité » ou « DReV provisoire », assure-toi qu'une réserve explicite figure dans la réponse.\n4. Identité des experts : ne présente jamais un profil anonymisé `UT-EXP-xxx` comme confirmé nominativement, mais conserve les noms explicitement marqués « Confirmé ».\n5. Conserve les citations `[Source N]` exactes face aux extraits.\n6. Restitue directement la réponse finale corrigée en Markdown propre, sans préambule ni explication."
+                            "content": "Tu es un auditeur factuel strict pour l'Université de Toulouse (SAPS-UT).\nTa mission : comparer un brouillon de réponse aux extraits documentaires vérifiés.\n- Si TOUS les faits, chercheurs, unités, codes (RNSR, UMR, UT-EXP, DEL), chiffres et citations `[Source N]` du brouillon sont exacts et fidèles aux extraits (et que toute réserve DReV nécessaire est présente), réponds UNIQUEMENT par le mot exact `AUDIT_OK` (sans rien ajouter).\n- Sinon, restitue directement la réponse finale corrigée en Markdown propre (sans préambule) en appliquant : (1) supprimer toute délibération (titre, DEL-..., date) absente des extraits et remplacer par « à rapprocher des délibérations en vigueur » ; (2) supprimer/corriger tout chercheur, unité, RNSR, UT-EXP-xxx ou budget absent des extraits ; (3) assurer une réserve explicite pour toute fiche DReV « Non validée par l'unité » ; (4) ne jamais fusionner un `UT-EXP-xxx` anonymisé avec un chercheur nommé ; (5) conserver les `[Source N]`."
                         },
                         {
                             "role": "user",
@@ -1482,7 +1515,10 @@ pub async fn verify_and_correct_answer_with_auth(
                 .as_str()
                 .map(str::trim)
                 .unwrap_or("");
-            if checked.chars().count() < 80 {
+            let trimmed_token = checked.trim_matches(|c: char| !c.is_alphanumeric() && c != '_');
+            if trimmed_token.eq_ignore_ascii_case("AUDIT_OK") {
+                Ok::<Option<String>, anyhow::Error>(Some(draft.to_string()))
+            } else if checked.chars().count() < 80 {
                 Ok::<Option<String>, anyhow::Error>(None)
             } else {
                 Ok(Some(checked.to_string()))
@@ -1518,8 +1554,24 @@ fn compact_alnum(s: &str) -> String {
         .collect()
 }
 
-/// Détecte automatiquement les identifiants sensibles et montants chiffrés dans la réponse
-/// qui ne figurent pas dans les extraits sources retenus (ni dans la question initiale).
+fn fold_ascii_lower(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'à' | 'á' | 'â' | 'ã' | 'ä' | 'À' | 'Á' | 'Â' | 'Ã' | 'Ä' => 'a',
+            'ç' | 'Ç' => 'c',
+            'è' | 'é' | 'ê' | 'ë' | 'È' | 'É' | 'Ê' | 'Ë' => 'e',
+            'ì' | 'í' | 'î' | 'ï' | 'Ì' | 'Í' | 'Î' | 'Ï' => 'i',
+            'ñ' | 'Ñ' => 'n',
+            'ò' | 'ó' | 'ô' | 'õ' | 'ö' | 'Ò' | 'Ó' | 'Ô' | 'Õ' | 'Ö' => 'o',
+            'ù' | 'ú' | 'û' | 'ü' | 'Ù' | 'Ú' | 'Û' | 'Ü' => 'u',
+            'ý' | 'ÿ' | 'Ý' => 'y',
+            c => c.to_ascii_lowercase(),
+        })
+        .collect()
+}
+
+/// Détecte automatiquement les identifiants sensibles, montants chiffrés et noms titrés (Pr/Dr)
+/// dans la réponse qui ne figurent pas dans les extraits sources retenus (ni dans la question initiale).
 pub fn find_ungrounded_identifiers(
     answer: &str,
     selected: &[(String, Value)],
@@ -1535,6 +1587,7 @@ pub fn find_ungrounded_identifiers(
     }
     let corpus_upper = reference_corpus.to_uppercase();
     let corpus_compact = compact_alnum(&reference_corpus);
+    let corpus_folded = fold_ascii_lower(&reference_corpus);
 
     let patterns = [
         r"\b(?:19|20)\d{7}[A-Z]\b",
@@ -1563,7 +1616,248 @@ pub fn find_ungrounded_identifiers(
             }
         }
     }
+
+    // Détection complémentaire de noms propres explicitement titrés (Pr./Dr./Professeur/Docteur)
+    if let Ok(person_re) = Regex::new(
+        r"\b(?:Pr\.?|Dr\.?|Professeur|Docteur)\s+([A-ZÀ-ÖØ-Ý][A-Za-zÀ-ÖØ-öø-ÿ'-]{1,25}(?:\s+[A-ZÀ-ÖØ-Ý][A-Za-zÀ-ÖØ-öø-ÿ'-]{1,25}){1,2})",
+    ) {
+        for cap in person_re.captures_iter(answer) {
+            let Some(name_m) = cap.get(1) else { continue };
+            let full = name_m.as_str().trim();
+            let last_tok = full.split_whitespace().last().unwrap_or("");
+            if last_tok.len() < 3 {
+                continue;
+            }
+            let full_f = fold_ascii_lower(full);
+            let last_f = fold_ascii_lower(last_tok);
+            let grounded = corpus_folded.contains(&full_f) || corpus_folded.contains(&last_f);
+            if !grounded && !ungrounded.iter().any(|x| x.eq_ignore_ascii_case(full)) {
+                ungrounded.push(full.to_string());
+            }
+        }
+    }
+
     ungrounded
+}
+
+fn annotate_ungrounded_tokens_inline(answer: &str, ungrounded: &[String]) -> String {
+    let mut out = answer.to_string();
+    for tok in ungrounded {
+        let trimmed = tok.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let escaped = regex::escape(trimmed);
+        if let Ok(re) = Regex::new(&format!("({})(?!\\s*\\[non vérifié)", escaped)) {
+            out = re.replace_all(&out, "$1 [non vérifié]").into_owned();
+        }
+    }
+    out
+}
+
+fn answer_mentions_person(answer_folded: &str, person_name: &str) -> bool {
+    let clean = person_name.trim();
+    if clean.is_empty() {
+        return false;
+    }
+    let full_f = fold_ascii_lower(clean);
+    if answer_folded.contains(&full_f) {
+        return true;
+    }
+    let parts: Vec<&str> = full_f.split_whitespace().collect();
+    if parts.len() >= 2 {
+        if let Some(last) = parts.last() {
+            if last.len() >= 4 && answer_folded.contains(last) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn first_regex_match(text: &str, pat: &str) -> Option<String> {
+    Regex::new(pat)
+        .ok()
+        .and_then(|re| re.find(text).map(|m| m.as_str().trim().to_string()))
+        .filter(|s| !s.is_empty())
+}
+
+fn non_empty_meta_str(meta: &Value, keys: &[&str]) -> Option<String> {
+    for k in keys {
+        if let Some(v) = meta.get(*k).and_then(|x| x.as_str()) {
+            let t = v.trim();
+            if !t.is_empty() && !t.eq_ignore_ascii_case("non précisé") && !t.eq_ignore_ascii_case("non renseigné") {
+                return Some(t.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Construit un carnet de contacts déterministe des personnes citées dans la synthèse,
+/// exclusivement à partir des métadonnées et extraits sources vérifiés (sans jamais inventer de coordonnée).
+pub fn build_cited_contacts_index(
+    answer: &str,
+    selected: &[(String, Value)],
+) -> Vec<ContactEntry> {
+    let answer_folded = fold_ascii_lower(answer);
+    let mut entries: Vec<ContactEntry> = Vec::new();
+    let mut key_to_idx: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+
+    let mut upsert = |entry: ContactEntry| {
+        let key = fold_ascii_lower(&entry.name);
+        if let Some(&pos) = key_to_idx.get(&key) {
+            let existing = &mut entries[pos];
+            for r in entry.source_refs {
+                if !existing.source_refs.contains(&r) {
+                    existing.source_refs.push(r);
+                }
+            }
+            if existing.email.is_none() {
+                existing.email = entry.email;
+            }
+            if existing.phone.is_none() {
+                existing.phone = entry.phone;
+            }
+            if existing.website.is_none() {
+                existing.website = entry.website;
+            }
+            if existing.id_hal.is_none() {
+                existing.id_hal = entry.id_hal;
+            }
+            if existing.unit.is_empty() {
+                existing.unit = entry.unit;
+            }
+        } else {
+            key_to_idx.insert(key, entries.len());
+            entries.push(entry);
+        }
+    };
+
+    for (idx, (content, meta)) in selected.iter().enumerate() {
+        let src_ref = idx + 1;
+        let entity_type = meta.get("entity_type").and_then(|v| v.as_str()).unwrap_or("");
+        let unit_acro = non_empty_meta_str(meta, &["lab_acronym", "acronym", "labos_probables", "lab_codes"])
+            .unwrap_or_default();
+        let rnsr = non_empty_meta_str(meta, &["rnsr"]).unwrap_or_default();
+        let unit_label = match (unit_acro.is_empty(), rnsr.is_empty()) {
+            (false, false) => format!("{} ({})", unit_acro, rnsr),
+            (false, true) => unit_acro.clone(),
+            (true, false) => rnsr.clone(),
+            (true, true) => String::new(),
+        };
+
+        let email = non_empty_meta_str(meta, &["email"])
+            .or_else(|| first_regex_match(content, r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}"));
+        let phone = non_empty_meta_str(meta, &["telephone", "phone"])
+            .or_else(|| first_regex_match(content, r"(?:(?:\+33|0)\s*[1-9](?:[\s.-]*\d{2}){4})"));
+        let website = non_empty_meta_str(meta, &["site_web", "profile_url", "url", "lien"])
+            .or_else(|| first_regex_match(content, r"https?://[^\s<>\x22')]+"))
+            .map(|u| u.trim_end_matches(['.', ',', ';', ')']).to_string());
+
+        match entity_type {
+            "chercheur" => {
+                if let Some(name) = non_empty_meta_str(meta, &["name", "researcher_name"]) {
+                    if answer_mentions_person(&answer_folded, &name) {
+                        let id_hal = non_empty_meta_str(meta, &["id_hal"]);
+                        let hal_site = website.clone().or_else(|| {
+                            id_hal
+                                .as_deref()
+                                .map(|id| format!("https://hal.science/search/index/?q=authIdHal_s:{}", id))
+                        });
+                        upsert(ContactEntry {
+                            name,
+                            kind: "Chercheur HAL".to_string(),
+                            unit: unit_label,
+                            email,
+                            phone,
+                            website: hal_site,
+                            id_hal,
+                            source_refs: vec![src_ref],
+                        });
+                    }
+                }
+            }
+            "ut_expert_enquete" => {
+                let confirmed = non_empty_meta_str(meta, &["expert_name"]);
+                let resp_id = non_empty_meta_str(meta, &["respondent_id"]);
+                if let Some(name) = confirmed {
+                    if answer_mentions_person(&answer_folded, &name) {
+                        upsert(ContactEntry {
+                            name,
+                            kind: "Expert volontaire UT".to_string(),
+                            unit: unit_label,
+                            email,
+                            phone,
+                            website,
+                            id_hal: non_empty_meta_str(meta, &["id_hal"]),
+                            source_refs: vec![src_ref],
+                        });
+                    }
+                } else if let Some(rid) = resp_id {
+                    if answer_folded.contains(&fold_ascii_lower(&rid)) {
+                        upsert(ContactEntry {
+                            name: format!("{} (profil anonymisé UT)", rid),
+                            kind: "Expert volontaire UT".to_string(),
+                            unit: unit_label,
+                            email: None,
+                            phone: None,
+                            website: None,
+                            id_hal: None,
+                            source_refs: vec![src_ref],
+                        });
+                    }
+                }
+            }
+            "ut_fiche_competence" => {
+                if let Some(resps_raw) = non_empty_meta_str(meta, &["responsables"]) {
+                    let team = non_empty_meta_str(meta, &["sub_structure"]).unwrap_or_default();
+                    let role_unit = if team.is_empty() {
+                        unit_label.clone()
+                    } else if unit_label.is_empty() {
+                        team
+                    } else {
+                        format!("{} — {}", unit_label, team)
+                    };
+                    for resp in resps_raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                        if answer_mentions_person(&answer_folded, resp) {
+                            upsert(ContactEntry {
+                                name: resp.to_string(),
+                                kind: "Responsable d'équipe DReV".to_string(),
+                                unit: role_unit.clone(),
+                                email: email.clone(),
+                                phone: phone.clone(),
+                                website: website.clone(),
+                                id_hal: None,
+                                source_refs: vec![src_ref],
+                            });
+                        }
+                    }
+                }
+                if let Some(dir) = non_empty_meta_str(meta, &["direction"]) {
+                    let unit_mentioned = !unit_acro.is_empty() && answer_folded.contains(&fold_ascii_lower(&unit_acro));
+                    if answer_mentions_person(&answer_folded, &dir)
+                        || (unit_mentioned && (email.is_some() || phone.is_some() || website.is_some()))
+                    {
+                        upsert(ContactEntry {
+                            name: dir,
+                            kind: "Direction d'unité DReV".to_string(),
+                            unit: unit_label,
+                            email,
+                            phone,
+                            website,
+                            id_hal: None,
+                            source_refs: vec![src_ref],
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    entries.sort_by(|a, b| a.source_refs.cmp(&b.source_refs).then_with(|| a.name.cmp(&b.name)));
+    entries
 }
 
 /// Contrôles déterministes complets post-génération :
@@ -1655,6 +1949,45 @@ pub fn apply_deterministic_rag_guards(
     extended: bool,
 ) -> String {
     apply_deterministic_rag_guards_with_report(answer, selected, "", extended).0
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RagFeedbackEntry {
+    pub question: String,
+    pub role: String,
+    #[serde(default)]
+    pub extended: bool,
+    pub rating: String,
+    #[serde(default)]
+    pub audit_status: String,
+    #[serde(default)]
+    pub note: Option<String>,
+}
+
+/// Enregistre localement un retour qualité utilisateur (`reliable` / `inaccurate`) dans `rag_feedback.jsonl`.
+pub fn append_rag_feedback(output_dir: &Path, entry: &RagFeedbackEntry) -> Result<()> {
+    use std::io::Write;
+    fs::create_dir_all(output_dir)?;
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let record = json!({
+        "timestamp_unix": now_secs,
+        "question": entry.question.trim(),
+        "role": entry.role,
+        "extended": entry.extended,
+        "rating": entry.rating,
+        "audit_status": entry.audit_status,
+        "note": entry.note,
+    });
+    let path = output_dir.join("rag_feedback.jsonl");
+    let mut f = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)?;
+    writeln!(f, "{}", record)?;
+    Ok(())
 }
 
 #[derive(Debug, Clone)]
@@ -1847,5 +2180,53 @@ mod tests {
     fn test_golden_offline_eval_and_identifier_verification() {
         let report = run_offline_golden_eval();
         assert_eq!(report.passed, report.total, "Golden eval details: {:?}", report.details);
+    }
+
+    #[test]
+    fn test_titled_person_guard_and_cited_contacts_index() {
+        let selected = vec![
+            (
+                "Chercheur HAL : Camille DUPONT (IdHAL: camille-dupont). Unité IRIT (200317720R). Site https://hal.science/search/index/?q=authIdHal_s:camille-dupont".to_string(),
+                json!({
+                    "entity_type": "chercheur",
+                    "name": "Camille DUPONT",
+                    "id_hal": "camille-dupont",
+                    "lab_acronym": "IRIT",
+                    "rnsr": "200317720R",
+                    "profile_url": "https://hal.science/search/index/?q=authIdHal_s:camille-dupont"
+                }),
+            ),
+            (
+                "Fiche compétences UT (DReV) — IRIT. Responsable : Jean MARTIN. E-mail : contact@irit.example Tél : 05 61 55 67 89".to_string(),
+                json!({
+                    "entity_type": "ut_fiche_competence",
+                    "lab_acronym": "IRIT",
+                    "rnsr": "200317720R",
+                    "responsables": "Jean MARTIN",
+                    "sub_structure": "Équipe IA",
+                    "email": "contact@irit.example",
+                    "telephone": "05 61 55 67 89",
+                    "site_web": "https://www.irit.fr"
+                }),
+            ),
+        ];
+
+        let answer = "Les travaux sont menés par Camille DUPONT [Source 1], Jean MARTIN [Source 2] et le Pr. Albert INVENTÉ.";
+        let ungrounded = find_ungrounded_identifiers(answer, &selected, "Qui travaille sur l'IA ?");
+        assert!(ungrounded.contains(&"Albert INVENTÉ".to_string()));
+        assert!(!ungrounded.iter().any(|u| u.contains("DUPONT")));
+
+        let contacts = build_cited_contacts_index(answer, &selected);
+        assert_eq!(contacts.len(), 2);
+        assert_eq!(contacts[0].name, "Camille DUPONT");
+        assert_eq!(contacts[0].id_hal.as_deref(), Some("camille-dupont"));
+        assert_eq!(
+            contacts[0].website.as_deref(),
+            Some("https://hal.science/search/index/?q=authIdHal_s:camille-dupont")
+        );
+        assert_eq!(contacts[1].name, "Jean MARTIN");
+        assert_eq!(contacts[1].email.as_deref(), Some("contact@irit.example"));
+        assert_eq!(contacts[1].phone.as_deref(), Some("05 61 55 67 89"));
+        assert_eq!(contacts[1].website.as_deref(), Some("https://www.irit.fr"));
     }
 }

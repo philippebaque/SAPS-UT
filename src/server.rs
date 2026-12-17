@@ -1,6 +1,6 @@
 use crate::albert::{
-    get_collection_status, query_albert_rag_with_progress, query_albert_rag_with_scope,
-    AlbertRagResult,
+    append_rag_feedback, get_collection_status, query_albert_rag_with_progress,
+    query_albert_rag_with_scope, AlbertRagResult, RagFeedbackEntry,
 };
 use crate::export::{
     export_markdown, export_odt, export_pdf, suggest_export_filename, ExportFormat, ExportPayload,
@@ -454,6 +454,26 @@ async fn handle_connection(
                     || stream.flush().await.is_err()
                 {
                     break;
+                }
+            }
+        }
+        ("POST", "/api/feedback") => {
+            let entry: RagFeedbackEntry = match serde_json::from_slice(&body) {
+                Ok(r) => r,
+                Err(e) => {
+                    let err = serde_json::to_vec(&json!({ "error": format!("JSON invalide: {}", e) }))?;
+                    write_http_response(&mut stream, "400 Bad Request", "application/json; charset=utf-8", &err).await?;
+                    return Ok(());
+                }
+            };
+            match append_rag_feedback(std::path::Path::new("output_albert"), &entry) {
+                Ok(()) => {
+                    let ok = serde_json::to_vec(&json!({ "ok": true }))?;
+                    write_http_response(&mut stream, "200 OK", "application/json; charset=utf-8", &ok).await?;
+                }
+                Err(e) => {
+                    let err = serde_json::to_vec(&json!({ "error": e.to_string() }))?;
+                    write_http_response(&mut stream, "500 Internal Server Error", "application/json; charset=utf-8", &err).await?;
                 }
             }
         }

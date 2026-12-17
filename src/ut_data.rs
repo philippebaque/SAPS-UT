@@ -1,6 +1,7 @@
-use crate::albert::AlbertDocument;
+use crate::albert::{split_header_body_chunks, AlbertDocument};
 use anyhow::{anyhow, Context, Result};
 use futures::stream::{self, StreamExt};
+use regex::Regex;
 use reqwest::Client;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -312,6 +313,8 @@ pub struct DrevUnit {
     pub direction: String,
     pub localisation: String,
     pub url: String,
+    pub emails: Vec<String>,
+    pub phones: Vec<String>,
     pub validated: bool,
     pub presentation_fr: String,
     pub focus_tes: String,
@@ -326,6 +329,9 @@ pub struct SurveyExpertRow {
     pub expert_first_name: Option<String>,
     pub expert_id_hal: Option<String>,
     pub expert_lab: Option<String>,
+    pub expert_email: Option<String>,
+    pub expert_phone: Option<String>,
+    pub expert_url: Option<String>,
     pub consent: String,
     pub available_for_expertise: bool,
     pub follow_only: bool,
@@ -362,6 +368,9 @@ pub struct ExpertIdentificationProposal {
     pub row_number: usize,
     pub respondent_id: String,
     pub declared_expert_name: Option<String>,
+    pub expert_email: Option<String>,
+    pub expert_phone: Option<String>,
+    pub expert_url: Option<String>,
     pub consent: String,
     pub statut: String,
     pub themes: String,
@@ -578,6 +587,9 @@ pub fn parse_xlsx_survey(path: &Path) -> Result<Vec<SurveyExpertRow>> {
     let mut col_first_name: Option<String> = None;
     let mut col_id_hal: Option<String> = None;
     let mut col_lab: Option<String> = None;
+    let mut col_email: Option<String> = None;
+    let mut col_phone: Option<String> = None;
+    let mut col_url: Option<String> = None;
 
     let mut rows_out = Vec::new();
     let mut pos = 0usize;
@@ -662,6 +674,15 @@ pub fn parse_xlsx_survey(path: &Path) -> Result<Vec<SurveyExpertRow>> {
                 } else if h.contains("labo") || h.contains("unite") || h.contains("rnsr") || h.contains("structure") {
                     col_lab = Some(col.clone());
                     matched_any = true;
+                } else if h.contains("mail") || h.contains("courriel") {
+                    col_email = Some(col.clone());
+                    matched_any = true;
+                } else if h.contains("tel") || h.contains("phone") || h.contains("mobile") {
+                    col_phone = Some(col.clone());
+                    matched_any = true;
+                } else if h.contains("site") || h.contains("url") || h.contains("web") || h.contains("page") {
+                    col_url = Some(col.clone());
+                    matched_any = true;
                 } else if h.contains("statut") || h.contains("fonction") || h.contains("corps") || h.contains("profil") {
                     col_statut = col.clone();
                     matched_any = true;
@@ -704,6 +725,21 @@ pub fn parse_xlsx_survey(path: &Path) -> Result<Vec<SurveyExpertRow>> {
             .and_then(|c| cols.remove(c))
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty());
+        let expert_email = col_email
+            .as_ref()
+            .and_then(|c| cols.remove(c))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let expert_phone = col_phone
+            .as_ref()
+            .and_then(|c| cols.remove(c))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let expert_url = col_url
+            .as_ref()
+            .and_then(|c| cols.remove(c))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
 
         if consent.is_empty() && themes.is_empty() && statut.is_empty() && expert_name.is_none() {
             continue;
@@ -719,6 +755,9 @@ pub fn parse_xlsx_survey(path: &Path) -> Result<Vec<SurveyExpertRow>> {
             expert_first_name,
             expert_id_hal,
             expert_lab,
+            expert_email,
+            expert_phone,
+            expert_url,
             consent,
             available_for_expertise,
             follow_only,
@@ -826,6 +865,10 @@ fn parse_drev_pdf(path: &Path, pdftotext_bin: &str) -> Result<DrevUnit> {
     let mut direction = String::new();
     let mut localisation = String::new();
     let mut url = String::new();
+    let mut emails: Vec<String> = Vec::new();
+    let mut phones: Vec<String> = Vec::new();
+    let email_re = Regex::new(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}").ok();
+    let phone_re = Regex::new(r"(?:(?:\+33|0)\s*[1-9](?:[\s.-]*\d{2}){4})").ok();
     let mut full_name_lines: Vec<String> = Vec::new();
     let mut presentation_lines: Vec<String> = Vec::new();
     let mut focus_tes_lines: Vec<String> = Vec::new();
@@ -887,6 +930,22 @@ fn parse_drev_pdf(path: &Path, pdftotext_bin: &str) -> Result<DrevUnit> {
                 if url.is_empty() {
                     if let Some(pos) = raw_line.find("URL:") {
                         url = raw_line[pos + 4..].trim().trim_matches('#').to_string();
+                    }
+                }
+                if let Some(ref re) = email_re {
+                    for m in re.find_iter(raw_line) {
+                        let em = m.as_str().trim().to_string();
+                        if !em.to_lowercase().contains("drev") && !emails.contains(&em) && emails.len() < 4 {
+                            emails.push(em);
+                        }
+                    }
+                }
+                if let Some(ref re) = phone_re {
+                    for m in re.find_iter(raw_line) {
+                        let ph = m.as_str().split_whitespace().collect::<Vec<_>>().join(" ");
+                        if !phones.contains(&ph) && phones.len() < 4 {
+                            phones.push(ph);
+                        }
                     }
                 }
 
@@ -1171,6 +1230,8 @@ fn parse_drev_pdf(path: &Path, pdftotext_bin: &str) -> Result<DrevUnit> {
         direction,
         localisation,
         url,
+        emails,
+        phones,
         validated,
         presentation_fr: presentation_lines.join(" "),
         focus_tes: focus_tes_lines.into_iter().take(12).collect::<Vec<_>>().join(" "),
@@ -1183,58 +1244,7 @@ const DREV_MAX_CHUNK_CHARS: usize = 1900;
 
 /// Découpe proprement un texte DReV long en plusieurs sous-fiches cohérentes en conservant l'en-tête sur chaque partie.
 fn split_drev_document_parts(header: &str, body: &str, max_chars: usize) -> Vec<String> {
-    let clean_header = header.trim();
-    let clean_body = body.trim();
-    let full = if clean_body.is_empty() {
-        clean_header.to_string()
-    } else {
-        format!("{} {}", clean_header, clean_body)
-    };
-    if full.chars().count() <= max_chars || clean_body.is_empty() {
-        return vec![full];
-    }
-
-    let overhead = clean_header.chars().count() + 18; // réserve pour "[Partie x/y] "
-    let budget = max_chars.saturating_sub(overhead).max(400);
-
-    let mut chunks: Vec<String> = Vec::new();
-    let mut rest = clean_body;
-    while !rest.is_empty() {
-        if rest.chars().count() <= budget {
-            chunks.push(rest.trim().to_string());
-            break;
-        }
-        let byte_limit = rest
-            .char_indices()
-            .nth(budget)
-            .map(|(i, _)| i)
-            .unwrap_or(rest.len());
-        let window = &rest[..byte_limit];
-        let cut = window
-            .rfind(". ")
-            .map(|p| p + 1)
-            .or_else(|| window.rfind(" || ").map(|p| p + 3))
-            .or_else(|| window.rfind(" ; ").map(|p| p + 2))
-            .or_else(|| window.rfind(' '))
-            .filter(|&p| p >= byte_limit / 3)
-            .unwrap_or(byte_limit);
-
-        let piece = rest[..cut].trim();
-        if !piece.is_empty() {
-            chunks.push(piece.to_string());
-        }
-        rest = rest[cut..].trim_start();
-    }
-
-    if chunks.len() <= 1 {
-        return vec![full];
-    }
-    let total = chunks.len();
-    chunks
-        .into_iter()
-        .enumerate()
-        .map(|(i, part)| format!("{} [Partie {}/{}] {}", clean_header, i + 1, total, part))
-        .collect()
+    split_header_body_chunks(header, body, max_chars)
 }
 
 fn push_split_drev_docs(
@@ -1282,8 +1292,10 @@ fn build_ut_competence_docs(units: &[DrevUnit]) -> Vec<AlbertDocument> {
             .collect::<Vec<_>>()
             .join(" ; ");
 
+        let unit_email = unit.emails.join(", ");
+        let unit_phone = unit.phones.join(", ");
         let overview_header = format!(
-            "Fiche de compétences scientifiques UT (DReV) — Unité : {} ({}, RNSR : {}, {}). Directoire : {}, Pôle UT : {}. Direction : {}. Localisation : {}. Statut validation : {}.",
+            "Fiche de compétences scientifiques UT (DReV) — Unité : {} ({}, RNSR : {}, {}). Directoire : {}, Pôle UT : {}. Direction : {}. Localisation : {}. Statut validation : {}.{}{}{}",
             unit.acronym,
             unit.full_name,
             unit.rnsr,
@@ -1293,6 +1305,9 @@ fn build_ut_competence_docs(units: &[DrevUnit]) -> Vec<AlbertDocument> {
             unit.direction,
             unit.localisation,
             val_str,
+            if unit.url.is_empty() { String::new() } else { format!(" Site web : {}.", unit.url) },
+            if unit_email.is_empty() { String::new() } else { format!(" E-mail : {}.", unit_email) },
+            if unit_phone.is_empty() { String::new() } else { format!(" Téléphone : {}.", unit_phone) },
         );
         let overview_body = format!(
             "Présentation : {}. Équipes / Axes et responsables : {}.{}",
@@ -1315,9 +1330,11 @@ fn build_ut_competence_docs(units: &[DrevUnit]) -> Vec<AlbertDocument> {
                 "lab_acronym": unit.acronym,
                 "rnsr": unit.rnsr,
                 "pole_ut": unit.pole_ut,
-                "directoire": unit.directoire,
-                "validation_statut": val_str,
                 "direction": unit.direction,
+                "site_web": unit.url,
+                "email": unit_email,
+                "telephone": unit_phone,
+                "validation_statut": val_str,
                 "source_ut": "DReV ProjetCarto UT"
             }),
         );
@@ -1334,9 +1351,10 @@ fn build_ut_competence_docs(units: &[DrevUnit]) -> Vec<AlbertDocument> {
             } else {
                 sub.responsables.join(", ")
             };
+            let sub_site = if !sub.url.is_empty() { &sub.url } else { &unit.url };
 
             let sub_header = format!(
-                "Fiche compétences scientifiques UT (DReV) — Laboratoire {} (RNSR : {}, {}, Pôle UT : {}). Sous-structure ({}) : {} ({}). Responsable(s) : {}. Direction unité : {}. Statut fiche : {}.",
+                "Fiche compétences scientifiques UT (DReV) — Laboratoire {} (RNSR : {}, {}, Pôle UT : {}). Sous-structure ({}) : {} ({}). Responsable(s) : {}. Direction unité : {}. Statut fiche : {}.{}",
                 unit.acronym,
                 unit.rnsr,
                 unit.labellisation,
@@ -1347,6 +1365,7 @@ fn build_ut_competence_docs(units: &[DrevUnit]) -> Vec<AlbertDocument> {
                 resp_str,
                 unit.direction,
                 val_str,
+                if sub_site.is_empty() { String::new() } else { format!(" Site web : {}.", sub_site) },
             );
             let sub_body = format!(
                 "Compétences scientifiques : {}. Mots-clés FR : {}. Mots-clés EN : {}. Sous-panels HCERES : {}.",
@@ -1368,6 +1387,8 @@ fn build_ut_competence_docs(units: &[DrevUnit]) -> Vec<AlbertDocument> {
                     "pole_ut": unit.pole_ut,
                     "sub_structure": sub.name_fr,
                     "responsables": resp_str,
+                    "site_web": sub_site,
+                    "email": unit_email,
                     "validation_statut": val_str,
                     "source_ut": "DReV ProjetCarto UT"
                 }),
@@ -1655,6 +1676,9 @@ async fn match_respondents_to_experts(
                 row_number: row.row_number,
                 respondent_id: resp_id,
                 declared_expert_name: None,
+                expert_email: row.expert_email.clone(),
+                expert_phone: row.expert_phone.clone(),
+                expert_url: row.expert_url.clone(),
                 consent: row.consent.clone(),
                 statut: row.statut.clone(),
                 themes: row.themes.clone(),
@@ -1848,6 +1872,9 @@ async fn match_respondents_to_experts(
             row_number: row.row_number,
             respondent_id: resp_id,
             declared_expert_name: declared_name,
+            expert_email: row.expert_email.clone(),
+            expert_phone: row.expert_phone.clone(),
+            expert_url: row.expert_url.clone(),
             consent: row.consent.clone(),
             statut: row.statut.clone(),
             themes: row.themes.clone(),
@@ -1941,14 +1968,22 @@ fn build_ut_experts_docs(proposals: &[ExpertIdentificationProposal]) -> Vec<Albe
                 .join(" ; ")
         };
 
+        let contact_suffix = {
+            let mut cparts = Vec::new();
+            if let Some(ref em) = p.expert_email { cparts.push(format!("E-mail : {}", em)); }
+            if let Some(ref ph) = p.expert_phone { cparts.push(format!("Tél : {}", ph)); }
+            if let Some(ref wu) = p.expert_url { cparts.push(format!("Site web : {}", wu)); }
+            if cparts.is_empty() { String::new() } else { format!(" Coordonnées : {}.", cparts.join(" · ")) }
+        };
         let text = if let Some(ref decl_name) = p.declared_expert_name {
             format!(
-                "Expert volontaire UT identifié (Enquête interne — {}, nom confirmé : {}, ligne Excel {}, statut : {}, consentement : {}). Thématiques d'expertise déclarées : {}. Laboratoires UT rattachés/probables : {}. Équipes DReV rapprochées : {}. Fiche chercheur / pistes complémentaires : {}.",
+                "Expert volontaire UT identifié (Enquête interne — {}, nom confirmé : {}, ligne Excel {}, statut : {}, consentement : {}).{} Thématiques d'expertise déclarées : {}. Laboratoires UT rattachés/probables : {}. Équipes DReV rapprochées : {}. Fiche chercheur / pistes complémentaires : {}.",
                 p.respondent_id,
                 decl_name,
                 p.row_number,
                 p.statut,
                 p.consent,
+                contact_suffix,
                 p.themes,
                 labs_str,
                 teams_str,
@@ -1976,7 +2011,9 @@ fn build_ut_experts_docs(proposals: &[ExpertIdentificationProposal]) -> Vec<Albe
                 "respondent_id": p.respondent_id,
                 "expert_name": p.declared_expert_name.clone().unwrap_or_default(),
                 "identification_statut": if p.declared_expert_name.is_some() { "Confirmée (Enquête UT)" } else { "Anonymisée (pistes à confirmer)" },
-                "consentement": p.consent,
+                "email": p.expert_email.clone().unwrap_or_default(),
+                "telephone": p.expert_phone.clone().unwrap_or_default(),
+                "site_web": p.expert_url.clone().unwrap_or_default(),
                 "statut": p.statut,
                 "labos_probables": labs_str,
                 "source_ut": "Enquête Experts UT"

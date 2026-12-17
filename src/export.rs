@@ -1,8 +1,9 @@
-use crate::albert::AlbertSource;
+use crate::albert::{AlbertSource, ContactEntry};
 use crate::updater::{APP_DATE, APP_VERSION};
 use anyhow::Result;
 use flate2::write::ZlibEncoder;
 use flate2::Compression;
+use regex::Regex;
 use serde::Deserialize;
 use std::io::{Cursor, Write};
 use zip::write::SimpleFileOptions;
@@ -65,6 +66,8 @@ pub struct ExportPayload {
     pub answer: String,
     #[serde(default)]
     pub sources: Vec<AlbertSource>,
+    #[serde(default)]
+    pub contacts: Vec<ContactEntry>,
     #[serde(default)]
     pub audit_status: Option<String>,
     #[serde(default)]
@@ -760,6 +763,41 @@ pub fn export_markdown(payload: &ExportPayload) -> Vec<u8> {
     out.push_str(payload.answer.trim());
     out.push_str("\n\n");
 
+    if !payload.contacts.is_empty() {
+        out.push_str("---\n\n## Carnet de contacts — Index des personnes citées\n\n");
+        out.push_str("| Personne | Rôle / Qualité | Unité | E-mail | Téléphone | Site / Profil | Sources |\n");
+        out.push_str("| --- | --- | --- | --- | --- | --- | --- |\n");
+        for c in &payload.contacts {
+            let em = c.email.as_deref().unwrap_or("—");
+            let ph = c.phone.as_deref().unwrap_or("—");
+            let web = c
+                .website
+                .as_deref()
+                .map(|u| format!("[Lien]({})", u))
+                .unwrap_or_else(|| "—".to_string());
+            let refs = if c.source_refs.is_empty() {
+                "—".to_string()
+            } else {
+                c.source_refs
+                    .iter()
+                    .map(|r| format!("[Source {}]", r))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            out.push_str(&format!(
+                "| {} | {} | {} | {} | {} | {} | {} |\n",
+                c.name.replace('|', "/"),
+                c.kind.replace('|', "/"),
+                if c.unit.is_empty() { "—" } else { c.unit.as_str() }.replace('|', "/"),
+                em.replace('|', "/"),
+                ph.replace('|', "/"),
+                web.replace('|', "/"),
+                refs
+            ));
+        }
+        out.push('\n');
+    }
+
     out.push_str(&format!(
         "---\n\n> **{} :** {}\n\n",
         RELIABILITY_PRECAUTION_TITLE,
@@ -801,6 +839,32 @@ fn xml_escape(s: &str) -> String {
     out
 }
 
+fn render_odt_plain_with_links(text: &str) -> String {
+    let Ok(url_re) = Regex::new(r"https?://[^\s<>\x22')]+") else {
+        return xml_escape(text);
+    };
+    let mut out = String::new();
+    let mut last = 0usize;
+    for m in url_re.find_iter(text) {
+        if m.start() > last {
+            out.push_str(&xml_escape(&text[last..m.start()]));
+        }
+        let clean = m.as_str().trim_end_matches(['.', ',', ';', ')']);
+        let trail = &m.as_str()[clean.len()..];
+        out.push_str(&format!(
+            "<text:a xlink:type=\"simple\" xlink:href=\"{}\">{}</text:a>",
+            xml_escape(clean),
+            xml_escape(clean)
+        ));
+        out.push_str(&xml_escape(trail));
+        last = m.end();
+    }
+    if last < text.len() {
+        out.push_str(&xml_escape(&text[last..]));
+    }
+    out
+}
+
 fn render_odt_inline(text: &str) -> String {
     let cleaned = text
         .replace("<br/>", "\n")
@@ -809,7 +873,7 @@ fn render_odt_inline(text: &str) -> String {
     let mut xml = String::new();
     for span in parse_inline_spans(&cleaned) {
         match span {
-            InlineSpan::Plain(t) => xml.push_str(&xml_escape(&t)),
+            InlineSpan::Plain(t) => xml.push_str(&render_odt_plain_with_links(&t)),
             InlineSpan::Bold(t) => {
                 xml.push_str("<text:span text:style-name=\"Bold\">");
                 xml.push_str(&xml_escape(&t));
@@ -1053,6 +1117,55 @@ pub fn export_odt(payload: &ExportPayload) -> Result<Vec<u8>> {
             MdBlock::HorizontalRule => {
                 body_xml.push_str("<text:p>────────────────────────</text:p>\n");
             }
+        }
+    }
+
+    if !payload.contacts.is_empty() {
+        body_xml.push_str("<text:h text:style-name=\"Heading2\" text:outline-level=\"2\">Carnet de contacts — Index des personnes citées</text:h>\n");
+        for c in &payload.contacts {
+            let mut details = Vec::new();
+            details.push(xml_escape(&c.kind));
+            if !c.unit.is_empty() {
+                details.push(xml_escape(&c.unit));
+            }
+            if let Some(ref em) = c.email {
+                details.push(format!(
+                    "<text:a xlink:type=\"simple\" xlink:href=\"mailto:{}\">{}</text:a>",
+                    xml_escape(em),
+                    xml_escape(em)
+                ));
+            }
+            if let Some(ref ph) = c.phone {
+                details.push(format!(
+                    "<text:a xlink:type=\"simple\" xlink:href=\"tel:{}\">{}</text:a>",
+                    xml_escape(&ph.replace(' ', "")),
+                    xml_escape(ph)
+                ));
+            }
+            if let Some(ref wu) = c.website {
+                details.push(format!(
+                    "<text:a xlink:type=\"simple\" xlink:href=\"{}\">{}</text:a>",
+                    xml_escape(wu),
+                    xml_escape(wu)
+                ));
+            }
+            if let Some(ref idh) = c.id_hal {
+                details.push(format!("IdHAL : {}", xml_escape(idh)));
+            }
+            if !c.source_refs.is_empty() {
+                let refs = c
+                    .source_refs
+                    .iter()
+                    .map(|r| format!("[Source {}]", r))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                details.push(xml_escape(&refs));
+            }
+            body_xml.push_str(&format!(
+                "<text:p text:style-name=\"SourceCard\"><text:span text:style-name=\"Bold\">{}</text:span><text:line-break/>{}</text:p>\n",
+                xml_escape(&c.name),
+                details.join(" · ")
+            ));
         }
     }
 
@@ -1355,7 +1468,9 @@ fn wrap_text(text: &str, max_width: f32, font_size: f32) -> Vec<String> {
 
 struct PdfBuilder {
     pages: Vec<String>,
+    page_annots: Vec<Vec<(f32, f32, f32, f32, String)>>,
     current: String,
+    cur_annots: Vec<(f32, f32, f32, f32, String)>,
     y: f32,
 }
 
@@ -1370,7 +1485,9 @@ impl PdfBuilder {
     fn new() -> Self {
         Self {
             pages: Vec::new(),
+            page_annots: Vec::new(),
             current: String::new(),
+            cur_annots: Vec::new(),
             y: TOP_Y,
         }
     }
@@ -1384,8 +1501,41 @@ impl PdfBuilder {
     fn new_page(&mut self) {
         if !self.current.is_empty() {
             self.pages.push(std::mem::take(&mut self.current));
+            self.page_annots.push(std::mem::take(&mut self.cur_annots));
         }
         self.y = TOP_Y;
+    }
+
+    fn add_uri_annot(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, uri: String) {
+        self.cur_annots.push((x1, y1, x2, y2, uri));
+    }
+
+    fn attach_urls_on_line(&mut self, x: f32, y: f32, font_size: f32, line: &str) {
+        let Ok(re) = Regex::new(r"(?:https?://[^\s<>\x22')]+|mailto:[^\s<>\x22')]+)") else {
+            return;
+        };
+        for m in re.find_iter(line) {
+            let uri = m.as_str().trim_end_matches(['.', ',', ';', ')']);
+            if uri.is_empty() {
+                continue;
+            }
+            let prefix_w: f32 = line[..m.start()]
+                .chars()
+                .map(|c| approx_char_width(c, font_size))
+                .sum();
+            let link_w: f32 = uri
+                .chars()
+                .map(|c| approx_char_width(c, font_size))
+                .sum::<f32>()
+                .max(24.0);
+            self.add_uri_annot(
+                x + prefix_w,
+                y - 2.0,
+                x + prefix_w + link_w,
+                y + font_size + 2.0,
+                uri.to_string(),
+            );
+        }
     }
 
     fn draw_rect(&mut self, x: f32, y_bottom: f32, w: f32, h: f32, fill_rgb: (f32, f32, f32), stroke_rgb: Option<(f32, f32, f32)>) {
@@ -1415,13 +1565,15 @@ impl PdfBuilder {
         for line in wrap_text(text, max_w, size) {
             self.ensure_space(line_h);
             self.draw_text(x, self.y, font, size, rgb, &line);
+            self.attach_urls_on_line(x, self.y, size, &line);
             self.y -= line_h;
         }
     }
 
-    fn finish_pages(mut self) -> Vec<String> {
+    fn finish_pages(mut self) -> (Vec<String>, Vec<Vec<(f32, f32, f32, f32, String)>>) {
         if !self.current.is_empty() {
             self.pages.push(self.current);
+            self.page_annots.push(self.cur_annots);
         }
         let total = self.pages.len().max(1);
         let footer_left = format!(
@@ -1447,7 +1599,7 @@ impl PdfBuilder {
                 right_esc
             ));
         }
-        self.pages
+        (self.pages, self.page_annots)
     }
 }
 
@@ -1765,6 +1917,70 @@ pub fn export_pdf(payload: &ExportPayload) -> Result<Vec<u8>> {
         }
     }
 
+    // Carnet de contacts des personnes citées (coordonnées vérifiées)
+    if !payload.contacts.is_empty() {
+        pdf.y -= 4.0;
+        pdf.ensure_space(34.0);
+        pdf.write_wrapped(
+            MARGIN_X,
+            CONTENT_W,
+            "F2",
+            11.5,
+            15.5,
+            (0.059, 0.298, 0.506),
+            "Carnet de contacts — Index des personnes citées",
+        );
+        pdf.y -= 2.0;
+        for c in &payload.contacts {
+            let mut info_parts = vec![c.kind.clone()];
+            if !c.unit.is_empty() {
+                info_parts.push(c.unit.clone());
+            }
+            if let Some(ref em) = c.email {
+                info_parts.push(format!("mailto:{}", em));
+            }
+            if let Some(ref ph) = c.phone {
+                info_parts.push(format!("Tél : {}", ph));
+            }
+            if let Some(ref idh) = c.id_hal {
+                info_parts.push(format!("IdHAL : {}", idh));
+            }
+            if !c.source_refs.is_empty() {
+                let refs = c
+                    .source_refs
+                    .iter()
+                    .map(|r| format!("[Source {}]", r))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                info_parts.push(refs);
+            }
+            pdf.ensure_space(24.0);
+            pdf.write_wrapped(MARGIN_X, CONTENT_W, "F2", 9.0, 12.0, (0.059, 0.212, 0.361), &c.name);
+            pdf.write_wrapped(
+                MARGIN_X + 8.0,
+                CONTENT_W - 8.0,
+                "F1",
+                8.5,
+                11.2,
+                (0.200, 0.255, 0.333),
+                &info_parts.join(" | "),
+            );
+            if let Some(ref wu) = c.website {
+                pdf.write_wrapped(
+                    MARGIN_X + 8.0,
+                    CONTENT_W - 8.0,
+                    "F1",
+                    8.5,
+                    11.2,
+                    (0.059, 0.298, 0.506),
+                    wu,
+                );
+            }
+            pdf.y -= 3.0;
+        }
+        pdf.y -= 4.0;
+    }
+
     // Précautions méthodologiques et fiabilité anti-hallucination
     {
         let rel_summary = reliability_precaution_summary(payload);
@@ -1836,10 +2052,10 @@ pub fn export_pdf(payload: &ExportPayload) -> Result<Vec<u8>> {
         }
     }
 
-    let pages = pdf.finish_pages();
+    let (pages, page_annots) = pdf.finish_pages();
 
-    // Assemblage binaire PDF 1.4 avec table xref exacte
-    // Objets: 1=Catalog, 2=Pages, 3..6=Fonts(F1..F4), 7=Info, 8=Logo UT, 9..=Page + Content pairs
+    // Assemblage binaire PDF 1.4 avec table xref exacte + annotations URI cliquables
+    // Objets: 1=Catalog, 2=Pages, 3..6=Fonts(F1..F4), 7=Info, 8=Logo UT, 9..=Page + Content pairs, puis Annots
     let mut out = Vec::<u8>::new();
     out.extend_from_slice(b"%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
 
@@ -1856,6 +2072,19 @@ pub fn export_pdf(payload: &ExportPayload) -> Result<Vec<u8>> {
 
     let page_count = pages.len();
     let first_page_obj = 9usize;
+    let mut next_annot_obj = first_page_obj + page_count * 2;
+    let mut page_annot_ids: Vec<Vec<(usize, (f32, f32, f32, f32, String))>> = Vec::with_capacity(page_count);
+    for i in 0..page_count {
+        let mut ids = Vec::new();
+        if let Some(annots) = page_annots.get(i) {
+            for a in annots {
+                ids.push((next_annot_obj, a.clone()));
+                next_annot_obj += 1;
+            }
+        }
+        page_annot_ids.push(ids);
+    }
+
     let page_ids: Vec<String> = (0..page_count)
         .map(|i| format!("{} 0 R", first_page_obj + i * 2))
         .collect();
@@ -1899,9 +2128,18 @@ pub fn export_pdf(payload: &ExportPayload) -> Result<Vec<u8>> {
     for (i, stream_str) in pages.iter().enumerate() {
         let page_id = first_page_obj + i * 2;
         let content_id = page_id + 1;
+        let annots_entry = if page_annot_ids[i].is_empty() {
+            String::new()
+        } else {
+            let refs: Vec<String> = page_annot_ids[i]
+                .iter()
+                .map(|(aid, _)| format!("{} 0 R", aid))
+                .collect();
+            format!(" /Annots [{}]", refs.join(" "))
+        };
         let page_dict = format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.0} {:.0}] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R >> /XObject << /Im1 8 0 R >> >> /Contents {} 0 R >>",
-            PAGE_W, PAGE_H, content_id
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {:.0} {:.0}] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R >> /XObject << /Im1 8 0 R >> >>{} /Contents {} 0 R >>",
+            PAGE_W, PAGE_H, annots_entry, content_id
         );
         push_obj(page_id, page_dict.as_bytes());
 
@@ -1912,6 +2150,17 @@ pub fn export_pdf(payload: &ExportPayload) -> Result<Vec<u8>> {
             stream_str
         );
         push_obj(content_id, content_obj.as_bytes());
+    }
+
+    for page_list in page_annot_ids {
+        for (aid, (x1, y1, x2, y2, uri)) in page_list {
+            let uri_esc = uri.replace('\\', "\\\\").replace('(', "\\(").replace(')', "\\)");
+            let annot_obj = format!(
+                "<< /Type /Annot /Subtype /Link /Rect [{:.2} {:.2} {:.2} {:.2}] /Border [0 0 0] /A << /S /URI /URI ({}) >> >>",
+                x1, y1, x2, y2, uri_esc
+            );
+            push_obj(aid, annot_obj.as_bytes());
+        }
     }
 
     let xref_offset = out.len();
@@ -1957,6 +2206,16 @@ mod tests {
                 }),
                 score: Some(0.89),
             }],
+            contacts: vec![ContactEntry {
+                name: "Camille DUPONT".to_string(),
+                kind: "Chercheur HAL".to_string(),
+                unit: "IRIT (200317720R)".to_string(),
+                email: Some("camille.dupont@irit.example".to_string()),
+                phone: Some("05 61 55 00 00".to_string()),
+                website: Some("https://hal.science/search/index/?q=authIdHal_s:camille-dupont".to_string()),
+                id_hal: Some("camille-dupont".to_string()),
+                source_refs: vec![1],
+            }],
             audit_status: Some("verified".to_string()),
             ungrounded_identifiers: vec![],
             harvest_date: Some("2026-12-17 15:00 UTC".to_string()),
@@ -1971,6 +2230,9 @@ mod tests {
         assert!(md.contains("Synthèse d'aide à la décision"));
         assert!(md.contains("Quels laboratoires travaillent sur l'IA à l'UT ?"));
         assert!(md.contains("IRIT (UMR 5505)"));
+        assert!(md.contains("Carnet de contacts — Index des personnes citées"));
+        assert!(md.contains("Camille DUPONT"));
+        assert!(md.contains("camille.dupont@irit.example"));
         assert!(md.contains("Fiabilité et précautions anti-hallucination"));
         assert!(md.contains("openweight-medium"));
         assert!(md.contains("SAPS Université de Toulouse"));
@@ -2002,6 +2264,8 @@ mod tests {
         assert!(content.contains("SAPS Université de Toulouse"));
         assert!(!content.contains("Philippe BAQUÉ"));
         assert!(content.contains("IRIT (UMR 5505)"));
+        assert!(content.contains("Carnet de contacts — Index des personnes citées"));
+        assert!(content.contains("<text:a xlink:type=\"simple\" xlink:href=\"mailto:camille.dupont@irit.example\">"));
         assert!(content.contains("Fiabilité et précautions anti-hallucination"));
         assert!(content.contains("openweight-medium"));
         assert!(content.contains("table:table"));
@@ -2026,6 +2290,9 @@ mod tests {
         assert!(pdf_str.contains("Fiabilit\\351 et pr\\351cautions anti-hallucination"));
         assert!(pdf_str.contains("openweight-medium"));
         assert!(pdf_str.contains("SAPS Universit\\351 de Toulouse"));
+        assert!(pdf_str.contains("Carnet de contacts - Index des personnes cit\\351es"));
+        assert!(pdf_str.contains("/Subtype /Link"));
+        assert!(pdf_str.contains("/URI (https://hal.science/search/index/?q=authIdHal_s:camille-dupont)"));
         assert!(!pdf_str.contains("Philippe"));
         assert!(pdf_str.contains("\\340")); // 'à' in WinAnsi octal
         assert!(pdf_str.contains("\\200")); // '€' in WinAnsi octal
@@ -2043,6 +2310,7 @@ mod tests {
             title: title.map(str::to_string),
             answer: String::new(),
             sources: vec![],
+            contacts: vec![],
             audit_status: None,
             ungrounded_identifiers: vec![],
             harvest_date: None,

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Aide — SAPS-UT v1.7.4 (Université de Toulouse)</title>
+  <title>Aide — SAPS-UT v1.8.0 (Université de Toulouse)</title>
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -13,7 +13,7 @@
       <div class="header-left">
         <img src="favicon.svg" alt="SAPS-UT" class="brand-logo">
         <div class="brand">
-          <h1>Aide · SAPS-UT <span class="ver-badge">v1.7.4</span></h1>
+          <h1>Aide · SAPS-UT <span class="ver-badge">v1.8.0</span></h1>
           <p>Objectifs, mode d'emploi et gestion de votre clé Albert API</p>
         </div>
       </div>
@@ -81,7 +81,7 @@
             <li>Cliquez sur <strong>⚙ Paramètres</strong> en haut à gauche pour saisir votre jeton <code>ALBERT_API_KEY</code> (obtenu via ProConnect sur <code>ia.numerique.gouv.fr</code>) et l'enregistrer.</li>
             <li>Si besoin, mettez à jour le corpus via <em>Moissonner les données</em> (qui interroge AureHAL, HAL, ANR SAPS, scanR, Toulouse Métropole ainsi que le dépôt UT distant configuré sur <code>fichiers.numerique.gouv.fr</code> sans stocker les fichiers bruts localement) puis cliquez sur <em>Indexer dans Albert</em>.</li>
             <li>Choisissez votre profil (<strong>Vue Médiateur SAPS</strong>, <strong>Médiateur · Vision UT</strong> ou <strong>Vue Élu / Décideur</strong>), saisissez votre question ou cliquez sur un exemple. Par défaut, l'interrogation repose sur un <strong>socle 100 % scientifique</strong>. Pour élargir exceptionnellement aux délibérations de Toulouse Métropole, cliquez sur <strong>Recherche étendue (+ Toulouse Métropole)</strong> (un bandeau d'avertissement et le suffixe <code>-etendu</code> sur les exports le signalent alors).</li>
-            <li>Consultez la synthèse sourcée, vérifiez les fiches retenues et sauvegardez le résultat en <strong>PDF</strong>, <strong>ODT</strong> (LibreOffice) ou <strong>Markdown</strong>.</li>
+            <li>Consultez la synthèse sourcée (avec puces cliquables <code>[Source N]</code>, <strong>Carnet de contacts</strong> en fin de réponse lorsque des coordonnées vérifiées existent, évaluation qualité locale <code>👍/👎</code> et vérification des fiches retenues) puis sauvegardez le résultat en <strong>PDF</strong>, <strong>ODT</strong> (LibreOffice) ou <strong>Markdown</strong> (avec index des contacts et liens cliquables).</li>
           </ol>
         </div>
         <div class="help-block">
@@ -93,10 +93,10 @@
           <p>Pour limiter autant que possible les approximations et sécuriser l'aide à la décision, chaque interrogation enchaîne cinq verrouillages successifs :</p>
           <ol>
             <li><strong>Périmètre cloisonné par défaut :</strong> les délibérations de Toulouse Métropole sont indexées dans une collection dédiée (<code>&lt;collection&gt; · Métropole</code>) et totalement exclues du socle <strong>100 % scientifique</strong> ; elles ne sont consultées que sur clic volontaire sur <em>Recherche étendue (+ Toulouse Métropole)</em>, avec bandeau d'avertissement et suffixe <code>-etendu</code> sur les exports.</li>
-            <li><strong>Recherche hybride, découpage DReV &amp; score <code>openweight-rerank</code> :</strong> les longues fiches DReV sont découpées par blocs logiques sans troncature, chaque extrait retenu reçoit un <strong>score de pertinence (%)</strong>, et l'application pratique une <strong>abstention préventive</strong> automatique si aucune source n'atteint le seuil minimal.</li>
-            <li><strong>Génération ancrée à faible température (<code>0,05</code>) &amp; citations cliquables :</strong> le modèle principal (<code>openweight-large</code>) ancre ses affirmations avec des puces cliquables <code>[Source N]</code> reliées aux extraits sources, avec interdiction d'inventer des identifiants ou budgets.</li>
-            <li><strong>Seconde passe d'audit indépendante (<code>openweight-medium</code>, température <code>0,0</code>) :</strong> le statut réel de l'audit est affiché sur chaque réponse et dans les exports (<code>Audit passe 2 vérifié</code> ou signalement explicite en cas de repli).</li>
-            <li><strong>Contrôle algorithmique &amp; traçabilité complète :</strong> vérification automatique par expressions régulières des codes <code>RNSR</code>, <code>UMR</code>, <code>UT-EXP-xxx</code>, <code>DEL-...</code> et montants chiffrés face aux extraits retenus, détection des fiches DReV <em>« Non validée par l'unité »</em>, horodatage du corpus et reprise de ces garanties dans tous les exports (PDF, ODT, Markdown).</li>
+            <li><strong>Recherche hybride parallèle, découpage sans troncature &amp; score <code>openweight-rerank</code> :</strong> les fiches HAL et DReV longues sont découpées en blocs logiques sans troncature, l'ensemble du pool est réordonnancé par <code>openweight-rerank</code> avec un plancher minimal sur les quotas (<code>8 %</code>) et une <strong>abstention préventive</strong> sous <code>1,5 %</code>.</li>
+            <li><strong>Génération ancrée à faible température (<code>0,05</code>) &amp; citations cliquables :</strong> le modèle principal (<code>openweight-large</code>) ancre ses affirmations avec des puces cliquables <code>[Source N]</code> reliées aux extraits sources, et un <strong>Carnet de contacts</strong> répertorie en fin de synthèse et d'exports les personnes citées avec leurs coordonnées vérifiées (sans jamais en inventer).</li>
+            <li><strong>Seconde passe d'audit rapide (<code>openweight-medium</code>, température <code>0,0</code>) :</strong> l'audit valide immédiatement par <code>AUDIT_OK</code> ou corrige le brouillon, avec relance automatique (95 s) et statut explicite sur chaque réponse et dans les exports.</li>
+            <li><strong>Contrôle algorithmique &amp; boucle qualité :</strong> vérification par expressions régulières des codes <code>RNSR</code>, <code>UMR</code>, <code>UT-EXP-xxx</code>, <code>DEL-...</code>, montants et chercheurs titrés (<code>Pr.</code>/<code>Dr.</code>) face aux extraits, détection DReV <em>« Non validée par l'unité »</em>, alerte de fraîcheur du corpus (&gt; 30 jours), retour qualité local (<code>👍/👎</code>) et reprise de ces garanties + liens cliquables dans les exports (PDF, ODT, Markdown).</li>
           </ol>
           <p style="margin-top:10px;"><strong>Comment interpréter les badges de contrôle affichés sur une synthèse :</strong></p>
           <table class="help-modes-table" style="margin-top:6px;">
@@ -139,7 +139,7 @@
       </div>
       <div class="about-bar">
         <span><strong>Auteur :</strong> Philippe BAQUÉ (<a href="mailto:philippe@baque.fr">philippe@baque.fr</a>)</span>
-        <span><strong>Version :</strong> 1.7.4 (17 décembre 2026)</span>
+        <span><strong>Version :</strong> 1.8.0 (17 décembre 2026)</span>
         <span><strong>Copyright :</strong> © 2026 Philippe BAQUÉ</span>
       </div>
     </section>

@@ -1,8 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use saps_harvester::albert::{
-    get_collection_status_with_auth, push_to_albert_with_auth, query_albert_rag_with_progress,
-    AlbertCollectionStatus, AlbertRagResult, RagProgress, DEFAULT_COLLECTION_NAME,
+    append_rag_feedback, get_collection_status_with_auth, push_to_albert_with_auth,
+    query_albert_rag_with_progress, AlbertCollectionStatus, AlbertRagResult, RagFeedbackEntry,
+    RagProgress, DEFAULT_COLLECTION_NAME,
 };
 use saps_harvester::export::{
     export_markdown, export_odt, export_pdf, suggest_export_filename, ExportFormat, ExportPayload,
@@ -630,6 +631,15 @@ fn open_download_and_quit(url: String, app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+#[tauri::command]
+fn save_rag_feedback_cmd(
+    entry: RagFeedbackEntry,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let out_dir = effective_output_dir(&state);
+    append_rag_feedback(&out_dir, &entry).map_err(|e| e.to_string())
+}
+
 fn main() {
     let client = build_http_client().expect("Impossible d'initialiser le client HTTP");
 
@@ -701,6 +711,7 @@ fn main() {
             open_download_and_quit,
             open_help_window,
             export_result_cmd,
+            save_rag_feedback_cmd,
         ])
         .run(tauri::generate_context!())
         .expect("Erreur au démarrage de l'application SAPS-UT");

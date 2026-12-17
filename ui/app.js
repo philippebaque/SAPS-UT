@@ -55,7 +55,7 @@ function roleShortTag(role) {
 }
 
 let currentRole = "mediateur";
-let currentAppVersion = "1.7.4";
+let currentAppVersion = "1.8.0";
 let lastRawMarkdown = "";
 let lastRagResult = null;
 let pendingDownloadUrl = "";
@@ -525,6 +525,108 @@ if (headerVerBadgeEl) {
   headerVerBadgeEl.addEventListener("click", () => checkUpdates(true));
 }
 
+function computeCorpusAgeDays(harvestDateStr) {
+  if (!harvestDateStr) return null;
+  const m = String(harvestDateStr).match(/^(\d{4})-(\d{2})-(\d{2})/);
+  if (!m) return null;
+  const dt = Date.UTC(parseInt(m[1], 10), parseInt(m[2], 10) - 1, parseInt(m[3], 10));
+  if (!Number.isFinite(dt)) return null;
+  const days = Math.floor((Date.now() - dt) / 86400000);
+  return days >= 0 ? days : 0;
+}
+
+function renderContactsDirectory(contacts) {
+  const sec = document.getElementById("contactsSection");
+  const grid = document.getElementById("contactsGrid");
+  if (!sec || !grid) return;
+  if (!Array.isArray(contacts) || contacts.length === 0) {
+    sec.style.display = "none";
+    grid.innerHTML = "";
+    return;
+  }
+  grid.innerHTML = "";
+  contacts.forEach((c) => {
+    const card = document.createElement("div");
+    card.className = "contact-card";
+    const head = document.createElement("div");
+    head.className = "contact-card-head";
+    head.innerHTML =
+      `<span class="contact-name">${escapeHtml(c.name)}</span>` +
+      `<span class="contact-kind">${escapeHtml(c.kind || "Contact")}</span>`;
+    card.appendChild(head);
+
+    if (c.unit) {
+      const unitDiv = document.createElement("div");
+      unitDiv.className = "contact-unit";
+      unitDiv.textContent = c.unit;
+      card.appendChild(unitDiv);
+    }
+
+    const linksDiv = document.createElement("div");
+    linksDiv.className = "contact-links";
+    let hasDirect = false;
+    if (c.email) {
+      hasDirect = true;
+      linksDiv.innerHTML += `<a href="mailto:${escapeHtml(c.email)}">✉ ${escapeHtml(c.email)}</a>`;
+    }
+    if (c.phone) {
+      hasDirect = true;
+      const telClean = escapeHtml(String(c.phone).replace(/\s+/g, ""));
+      linksDiv.innerHTML += `<a href="tel:${telClean}">☎ ${escapeHtml(c.phone)}</a>`;
+    }
+    if (c.website) {
+      hasDirect = true;
+      linksDiv.innerHTML += `<a href="${escapeHtml(c.website)}" target="_blank" rel="noopener noreferrer">🌐 Fiche / Site web</a>`;
+    }
+    if (c.id_hal) {
+      hasDirect = true;
+      linksDiv.innerHTML += `<span class="tag">IdHAL : ${escapeHtml(c.id_hal)}</span>`;
+    }
+    if (!hasDirect) {
+      linksDiv.innerHTML += `<span class="contact-missing">Coordonnées directes non renseignées dans les sources</span>`;
+    }
+    if (Array.isArray(c.source_refs) && c.source_refs.length > 0) {
+      c.source_refs.forEach((r) => {
+        linksDiv.innerHTML += makeSourceChipHtml(r);
+      });
+    }
+    card.appendChild(linksDiv);
+    grid.appendChild(card);
+  });
+  sec.style.display = "block";
+}
+
+async function sendRagFeedback(rating, btnContainer) {
+  if (!lastRagResult) return;
+  const invoke = getTauriInvoke();
+  const payload = {
+    question: lastRagResult.question || "",
+    role: lastRagResult.role || currentRole,
+    extended: Boolean(lastRagResult.extended),
+    rating,
+    audit_status: lastRagResult.audit_status || "",
+    note: null
+  };
+  btnContainer.querySelectorAll("button").forEach((b) => { b.disabled = true; });
+  const statusEl = btnContainer.querySelector(".feedback-status");
+  try {
+    if (invoke) {
+      await invoke("save_rag_feedback_cmd", { entry: payload });
+    } else {
+      const resp = await fetch("/api/feedback", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    }
+    if (statusEl) statusEl.textContent = "Merci ! Retour enregistré localement pour l'évaluation.";
+  } catch (err) {
+    if (statusEl) statusEl.textContent = `Erreur enregistrement : ${err}`;
+    btnContainer.querySelectorAll("button").forEach((b) => { b.disabled = false; });
+  }
+}
+
 function displayResult(data, elapsedSec) {
   lastRagResult = data;
   lastRawMarkdown = data.answer || "";
@@ -574,7 +676,14 @@ function displayResult(data, elapsedSec) {
   const harvestBadge = document.getElementById("resultHarvestBadge");
   if (harvestBadge) {
     if (data.harvest_date) {
-      harvestBadge.textContent = `Corpus : ${data.harvest_date}`;
+      const age = computeCorpusAgeDays(data.harvest_date);
+      if (age !== null && age >= 30) {
+        harvestBadge.textContent = `Corpus : ${data.harvest_date} (il y a ${age} j — penser à actualiser)`;
+        harvestBadge.className = "badge audit-warn";
+      } else {
+        harvestBadge.textContent = `Corpus : ${data.harvest_date}`;
+        harvestBadge.className = "badge harvest-date";
+      }
       harvestBadge.style.display = "inline-block";
     } else {
       harvestBadge.style.display = "none";
@@ -585,6 +694,13 @@ function displayResult(data, elapsedSec) {
   const quickChipsHtml = sources.length > 0
     ? `<div class="sources-quick-nav"><span>Accès direct aux fiches sources :</span> ${sources.map((_, i) => makeSourceChipHtml(i + 1)).join(" ")}</div>`
     : "";
+  const feedbackHtml =
+    `<div class="feedback-bar" id="feedbackBar">` +
+    `<span>Évaluation qualité (locale) :</span>` +
+    `<button type="button" class="btn-feedback" data-rating="reliable">👍 Synthèse fiable</button>` +
+    `<button type="button" class="btn-feedback" data-rating="inaccurate">👎 Signaler une imprécision</button>` +
+    `<span class="feedback-status"></span>` +
+    `</div>`;
 
   const relBanner = document.getElementById("reliabilityBanner");
   if (relBanner) {
@@ -592,16 +708,25 @@ function displayResult(data, elapsedSec) {
     if (ungrounded.length > 0) {
       relBanner.innerHTML =
         `<strong>Contrôle algorithmique :</strong> ${ungrounded.length} référence(s) (<code>${escapeHtml(ungrounded.join(", "))}</code>) non retrouvée(s) littéralement dans les extraits — à vérifier dans les fiches sources ci-dessous.` +
-        quickChipsHtml;
+        quickChipsHtml +
+        feedbackHtml;
     } else {
       relBanner.innerHTML =
         `<strong>Fiabilité &amp; précautions anti-hallucination :</strong> synthèse contrainte sur les seuls extraits retenus (température <code>0,05</code>), audit passe 2 (<code>openweight-medium</code> à <code>0,0</code>), contrôle algorithmique des identifiants sans anomalie et garde-fou DReV actif.` +
-        quickChipsHtml;
+        quickChipsHtml +
+        feedbackHtml;
+    }
+    const fbBar = document.getElementById("feedbackBar");
+    if (fbBar) {
+      fbBar.querySelectorAll(".btn-feedback").forEach((btn) => {
+        btn.addEventListener("click", () => sendRagFeedback(btn.getAttribute("data-rating"), fbBar));
+      });
     }
   }
 
   document.getElementById("resultQuestion").textContent = data.question;
   answerBody.innerHTML = renderMarkdown(data.answer);
+  renderContactsDirectory(data.contacts || []);
 
   sourcesSummary.textContent = `Sources vérifiées utilisées par Albert (${sources.length} fiches retenues après reranking)`;
   sourcesGrid.innerHTML = "";
@@ -898,6 +1023,7 @@ async function exportDocument(format, btn) {
           title: lastRagResult.title || null,
           answer: lastRagResult.answer,
           sources: lastRagResult.sources || [],
+          contacts: lastRagResult.contacts || [],
           audit_status: lastRagResult.audit_status || null,
           ungrounded_identifiers: lastRagResult.ungrounded_identifiers || [],
           harvest_date: lastRagResult.harvest_date || null
@@ -979,7 +1105,9 @@ async function loadStatus() {
     if (st.connected && st.collection_id) {
       dot.className = "dot ok";
       const terrSuffix = st.territorial_documents > 0 ? ` + ${st.territorial_documents} Métropole` : "";
-      const dateSuffix = st.harvest_date ? ` · maj ${st.harvest_date}` : "";
+      const ageDays = computeCorpusAgeDays(st.harvest_date);
+      const ageHint = (ageDays !== null && ageDays >= 30) ? ` [il y a ${ageDays} j]` : "";
+      const dateSuffix = st.harvest_date ? ` · maj ${st.harvest_date}${ageHint}` : "";
       text.textContent = `Albert connecté · ${st.collection_name} (${st.documents} docs${terrSuffix})${dateSuffix}`;
     } else {
       dot.className = "dot err";

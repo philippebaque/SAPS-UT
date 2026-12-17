@@ -1,4 +1,4 @@
-use crate::albert::{save_prompts_json, AlbertDocument};
+use crate::albert::{save_prompts_json, split_header_body_chunks, AlbertDocument};
 use serde::{Deserialize, Serialize};
 use anyhow::{Context, Result};
 use futures::stream::{self, StreamExt};
@@ -38,6 +38,7 @@ struct LabInfo {
     code_umr: String,
     acronym: String,
     name: String,
+    website: String,
     institutions: Vec<String>,
     struct_ids: HashSet<String>,
 }
@@ -302,7 +303,7 @@ async fn fetch_active_labs(client: &Client) -> Result<Vec<LabInfo>> {
                 ("q", AUREHAL_TOULOUSE_QUERY),
                 (
                     "fl",
-                    "docid,name_s,acronym_s,rnsr_s,code_s,address_s,valid_s,endDate_s,parentName_s",
+                    "docid,name_s,acronym_s,rnsr_s,code_s,address_s,valid_s,endDate_s,parentName_s,url_s",
                 ),
                 ("start", start_str.as_str()),
                 ("rows", rows_str.as_str()),
@@ -339,6 +340,7 @@ async fn fetch_active_labs(client: &Client) -> Result<Vec<LabInfo>> {
         name: String,
         acronym: String,
         code_umr: String,
+        website: String,
         institutions: Vec<String>,
         struct_ids: HashSet<String>,
     }
@@ -354,6 +356,7 @@ async fn fetch_active_labs(client: &Client) -> Result<Vec<LabInfo>> {
         let acronym = extract_str_or_first(doc.get("acronym_s"));
         let code_umr = extract_str_or_first(doc.get("code_s"));
         let address = extract_str_or_first(doc.get("address_s"));
+        let website = extract_str_or_first(doc.get("url_s"));
         let institutions = extract_str_vec(doc.get("parentName_s"));
         let valid_s = doc["valid_s"].as_str().unwrap_or("");
         let end_date = doc["endDate_s"].as_str().unwrap_or("");
@@ -431,9 +434,15 @@ async fn fetch_active_labs(client: &Client) -> Result<Vec<LabInfo>> {
             if !code_umr.is_empty() {
                 entry.code_umr = code_umr;
             }
+            if !website.is_empty() && (entry.website.is_empty() || score > entry.best_score) {
+                entry.website = website.clone();
+            }
             if !institutions.is_empty() {
                 entry.institutions = institutions;
             }
+        }
+        if entry.website.is_empty() && !website.is_empty() {
+            entry.website = website;
         }
     }
 
@@ -454,6 +463,7 @@ async fn fetch_active_labs(client: &Client) -> Result<Vec<LabInfo>> {
                 code_umr: g.code_umr,
                 acronym: g.acronym,
                 name: g.name,
+                website: g.website,
                 institutions: if g.institutions.is_empty() {
                     vec!["Université de Toulouse".to_string()]
                 } else {
@@ -1041,8 +1051,13 @@ fn build_albert_documents(
         anr_sample.sort();
         anr_sample.truncate(6);
 
-        let lab_text = format!(
-            "Laboratoire : {} (Identifiant : {}{}). Tutelles : {}. Domaines HAL : {}. Thématiques actives ({}-{}) : {}. Projets ANR SAPS : {}. Financements scanR ({}) : {}. Projets ANR cités (HAL) : {}. Publications récentes : {}.",
+        let site_part = if lab.website.is_empty() {
+            String::new()
+        } else {
+            format!(" Site web : {}.", lab.website)
+        };
+        let lab_header = format!(
+            "Laboratoire : {} (Identifiant : {}{}). Tutelles : {}.{}",
             lab_label,
             lab_code_display,
             if lab.rnsr.is_some() && !lab.code_umr.is_empty() {
@@ -1051,6 +1066,10 @@ fn build_albert_documents(
                 String::new()
             },
             lab.institutions.join(", "),
+            site_part
+        );
+        let lab_body = format!(
+            "Domaines HAL : {}. Thématiques actives ({}-{}) : {}. Projets ANR SAPS : {}. Financements scanR ({}) : {}. Projets ANR cités (HAL) : {}. Publications récentes : {}.",
             top_domains.join(", "),
             YEAR_MIN,
             YEAR_MAX,
@@ -1068,22 +1087,33 @@ fn build_albert_documents(
 
         let saps_codes: Vec<&str> = matched_saps.iter().map(|p| p.code.as_str()).collect();
         let safe_lab_id = id_sanitize_re.replace_all(&lab.id_key, "_");
-        lab_chunks.push(AlbertDocument {
-            id: format!("lab_{}", safe_lab_id),
-            text: clean_text(&lab_text, 1500),
-            metadata: json!({
-                "entity_type": "laboratoire",
-                "rnsr": lab.rnsr,
-                "code_umr": lab.code_umr,
-                "acronym": lab.acronym,
-                "institutions": lab.institutions,
-                "hal_domains": top_domains,
-                "hal_pub_count": num_found,
-                "scanr_project_count": scanr_projects.len(),
-                "has_anr_saps": !matched_saps.is_empty(),
-                "anr_saps_codes": saps_codes,
-            }),
+        let lab_meta = json!({
+            "entity_type": "laboratoire",
+            "rnsr": lab.rnsr,
+            "code_umr": lab.code_umr,
+            "acronym": lab.acronym,
+            "site_web": lab.website,
+            "institutions": lab.institutions,
+            "hal_domains": top_domains,
+            "hal_pub_count": num_found,
+            "scanr_project_count": scanr_projects.len(),
+            "has_anr_saps": !matched_saps.is_empty(),
+            "anr_saps_codes": saps_codes,
         });
+        let lab_parts = split_header_body_chunks(&lab_header, &lab_body, 1650);
+        let total_lp = lab_parts.len();
+        for (p_idx, part_txt) in lab_parts.into_iter().enumerate() {
+            let doc_id = if total_lp == 1 {
+                format!("lab_{}", safe_lab_id)
+            } else {
+                format!("lab_{}_p{}", safe_lab_id, p_idx + 1)
+            };
+            lab_chunks.push(AlbertDocument {
+                id: doc_id,
+                text: part_txt,
+                metadata: lab_meta.clone(),
+            });
+        }
     }
 
     let mut researcher_chunks = Vec::new();
@@ -1132,14 +1162,22 @@ fn build_albert_documents(
             pubs_desc
         );
 
+        let profile_url = prof
+            .id_hal
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .map(|id| format!("https://hal.science/search/index/?q=authIdHal_s:{}", id))
+            .unwrap_or_default();
+
         let safe_id = id_sanitize_re.replace_all(&key, "_");
         researcher_chunks.push(AlbertDocument {
             id: format!("expert_{}", safe_id),
-            text: clean_text(&res_text, 1500),
+            text: clean_text(&res_text, 1650),
             metadata: json!({
                 "entity_type": "chercheur",
                 "name": prof.name,
                 "id_hal": prof.id_hal,
+                "profile_url": profile_url,
                 "rnsr": lab_codes.first().cloned().unwrap_or_default(),
                 "lab_codes": lab_codes,
                 "institutions": insts,
