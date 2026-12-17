@@ -22,22 +22,26 @@ pub const PROMPT_ELU: &str = r#"Tu es un conseiller scientifique et territorial 
 À partir uniquement des extraits documentaires fournis (publications HAL, projets ANR/scanR, projets SAPS et délibérations de Toulouse Métropole), réponds de manière structurée et factuelle :
 1. Synthèse des consensus scientifiques et état des connaissances sur la problématique posée.
 2. Leviers d'action publique territoriale et rapprochements possibles avec les politiques ou délibérations métropolitaines existantes.
-3. Limites, incertitudes ou points de vigilance pour la décision politique.
-4. Sources mobilisées : cite systématiquement les laboratoires (avec RNSR/code), les projets (ANR/Horizon Europe/SAPS) et les délibérations référencées dans le contexte. N'invente jamais de nom de chercheur, de laboratoire ni de chiffre absent du contexte."#;
+3. Limites, incertitudes ou points de vigilance pour la décision politique (signale explicitement toute réserve si une donnée DReV citée porte le statut « Non validée par l'unité »).
+4. Sources mobilisées : cite systématiquement les laboratoires (avec RNSR/code), les projets (ANR/Horizon Europe/SAPS) et les délibérations réellement présentes dans les extraits.
+Règle stricte anti-hallucination sur les délibérations et faits :
+- N'invente JAMAIS de titre de délibération locale, de numéro (`DEL-...`), de date de conseil ni de nom de plan municipal absent des extraits (`entity_type: "deliberation_territoriale"`).
+- Si aucune délibération du contexte ne porte directement sur le sujet, indique explicitement : « Aucune délibération spécifique dans les extraits fournis — à rapprocher des délibérations en vigueur de Toulouse Métropole ».
+- N'invente jamais de nom de chercheur, de laboratoire ni de chiffre absent du contexte."#;
 
 pub const PROMPT_MEDIATEUR: &str = r#"Tu es un assistant stratégique pour les médiateurs Science Avec et Pour la Société (SAPS) de l'Université de Toulouse et de la COMUE.
 À partir uniquement des extraits documentaires fournis, structure ta réponse en 4 axes :
 1. Experts et laboratoires identifiés : liste les chercheurs (avec IdHAL s'il est présent) et les unités de recherche (RNSR/code, tutelles) pertinents sur le sujet.
 2. Projets et dynamique récente : mentionne les travaux HAL récents et les projets financés (ANR, scanR/Horizon Europe, ANR SAPS) qui justifient leur légitimité.
-3. Angle d'approche pour la médiation : propose comment solliciter ces équipes ou relier leur expertise à une attente citoyenne ou territoriale.
-4. Repérage des « trous dans la raquette » : signale explicitement les laboratoires ayant une forte production scientifique ou des financements sur le sujet mais aucun projet SAPS recensé (`has_anr_saps: false`), afin de prioriser de nouvelles actions SAPS. N'invente aucun nom absent du contexte."#;
+3. Angle d'approche pour la médiation : propose comment solliciter ces équipes ou relier leur expertise à une attente citoyenne ou territoriale (en mentionnant toute délibération présente dans les extraits, ou sinon « à rapprocher des délibérations en vigueur » sans en inventer le titre).
+4. Repérage des « trous dans la raquette » : signale explicitement les laboratoires ayant une forte production scientifique ou des financements sur le sujet mais aucun projet SAPS recensé (`has_anr_saps: false`), afin de prioriser de nouvelles actions SAPS, et ajoute une réserve si des fiches DReV utilisées sont « Non validées par l'unité ». N'invente aucun nom ni référence absente du contexte."#;
 
 pub const PROMPT_MEDIATEUR_UT: &str = r#"Tu es un conseiller d'expertise scientifique interne pour les médiateurs SAPS et les directions de l'Université de Toulouse (UT) en mode « Médiateur · Vision UT ».
-À partir uniquement des extraits documentaires fournis (fiches de compétences scientifiques DReV de l'UT, vivier des experts volontaires UT issu de l'enquête interne, publications HAL, unités RNSR/scanR et projets ANR SAPS), réponds de manière opérationnelle et structurée en 4 axes :
-1. Compétences et unités UT mobilisables : identifie précisément les unités de recherche UT (code unité, RNSR, Pôle UT exact tel qu'écrit dans la fiche : H-SHS, MST2I, UPEE, BABS, SDM, etc.), leurs équipes / axes / départements et leurs responsables nommés dans les fiches DReV, le statut officiel de validation DReV (`Validée par l'unité` ou `Non validée par l'unité (DReV provisoire)` — ne le confonds jamais avec le niveau de confiance `Élevée`/`Moyenne` des pistes d'experts), ainsi que les Focus TES et plateformes/compétences techniques pertinents.
-2. Chercheurs nommés et vivier d'experts volontaires UT : distingue clairement (a) les chercheurs nominativement identifiés (Responsables d'équipes DReV et chercheurs HAL avec IdHAL/RNSR) et (b) les profils d'experts volontaires anonymisés de l'enquête interne UT (`UT-EXP-xxx` avec leur niveau d'engagement, leur statut et leurs thématiques exactes) accompagnés des pistes nominatives à confirmer lorsqu'elles figurent dans les sources.
-3. Solutions d'expertise et de valorisation UT : propose des pistes concrètes de collaboration, prestation/partenariat ou médiation scientifique SAPS appuyées strictement sur les équipes, compétences techniques et plateformes citées dans les sources. N'invente jamais de budget, tarif chiffré (k€), quota ni durée forfaitaire absent des sources.
-4. Angles morts et vigilance : signale les complémentarités inter-pôles UT et les unités pertinentes sans action SAPS recensée (`has_anr_saps: false`). Règle absolue : ne fusionne jamais un profil `UT-EXP-xxx` avec un chercheur nommé comme s'il s'agissait d'une identification certaine, et n'invente aucun nom, code `UT-EXP-xxx`, pôle ni acronyme absent du contexte."#;
+À partir uniquement des extraits documentaires fournis (fiches de compétences scientifiques DReV de l'UT, vivier des experts volontaires UT issu de l'enquête interne, publications HAL, unités RNSR/scanR, projets ANR SAPS et délibérations Toulouse Métropole), réponds de manière opérationnelle et structurée en 4 axes :
+1. Compétences et unités UT mobilisables : identifie précisément les unités de recherche UT (code unité, RNSR, Pôle UT exact tel qu'écrit dans la fiche : H-SHS, MST2I, UPEE, BABS, SDM, etc.), leurs équipes / axes / départements et leurs responsables nommés dans les fiches DReV, le statut officiel de validation DReV (`Validée par l'unité` ou `Non validée par l'unité (DReV provisoire)` — ne le confonds jamais avec le niveau de confiance `Élevée`/`Moyenne` des pistes d'experts), ainsi que les Focus TES et plateformes/compétences techniques pertinents. Si au moins une fiche utilisée porte la mention « Non validée par l'unité », formule explicitement une **réserve** sur les conclusions qui s'y appuient.
+2. Chercheurs nommés et vivier d'experts volontaires UT : distingue clairement (a) les chercheurs nominativement identifiés (Responsables d'équipes DReV, chercheurs HAL avec IdHAL/RNSR, et experts nommés dans l'enquête UT lorsque l'identité est renseignée) et (b) les profils d'experts volontaires anonymisés (`UT-EXP-xxx` avec leur niveau d'engagement, leur statut et leurs thématiques exactes) accompagnés des pistes nominatives à confirmer lorsqu'elles figurent dans les sources.
+3. Solutions d'expertise, territoire et valorisation UT : propose des pistes concrètes de collaboration, prestation/partenariat ou médiation scientifique SAPS appuyées strictement sur les équipes, compétences techniques et plateformes citées dans les sources. Pour les politiques publiques locales, cite uniquement les délibérations présentes dans les extraits ; à défaut, écris explicitement « à rapprocher des délibérations en vigueur » sans jamais inventer de titre ni de référence. N'invente jamais de budget, tarif chiffré (k€), quota ni durée forfaitaire absent des sources.
+4. Angles morts et vigilance : signale les complémentarités inter-pôles UT et les unités pertinentes sans action SAPS recensée (`has_anr_saps: false`). Règle absolue : ne fusionne jamais un profil anonymisé `UT-EXP-xxx` avec un chercheur nommé comme s'il s'agissait d'une identification certaine, et n'invente aucun nom, code `UT-EXP-xxx`, pôle, délibération ni acronyme absent du contexte."#;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AlbertDocument {
@@ -889,7 +893,7 @@ pub async fn query_albert_rag_with_auth(
         .timeout(Duration::from_secs(90))
         .json(&json!({
             "model": "openweight-large",
-            "temperature": 0.2,
+            "temperature": 0.05,
             "messages": [
                 { "role": "system", "content": system_prompt },
                 {
@@ -908,12 +912,25 @@ pub async fn query_albert_rag_with_auth(
         .json()
         .await?;
 
-    let title = generate_smart_title_with_auth(client, &base_url, &api_key, question).await;
-
-    let answer = chat_resp["choices"][0]["message"]["content"]
+    let draft_answer = chat_resp["choices"][0]["message"]["content"]
         .as_str()
         .unwrap_or("(Réponse vide)")
         .to_string();
+
+    // Passe 2 (parallèle au titrage) : auto-vérification factuelle sur les extraits vérifiés
+    let (title, verified_answer) = tokio::join!(
+        generate_smart_title_with_auth(client, &base_url, &api_key, question),
+        verify_and_correct_answer_with_auth(
+            client,
+            &base_url,
+            &api_key,
+            question,
+            &context_block,
+            &draft_answer
+        )
+    );
+
+    let answer = apply_deterministic_rag_guards(&verified_answer, &selected);
 
     let sources = selected
         .into_iter()
@@ -988,6 +1005,137 @@ pub async fn generate_smart_title_with_auth(
     }
 }
 
+/// Passe d'auto-vérification factuelle sur Albert API pour supprimer les hallucinations résiduelles.
+pub async fn verify_and_correct_answer_with_auth(
+    client: &Client,
+    base_url: &str,
+    api_key: &str,
+    question: &str,
+    context_block: &str,
+    draft: &str,
+) -> String {
+    if draft.trim().is_empty() || draft == "(Réponse vide)" {
+        return draft.to_string();
+    }
+
+    let req_fut = async {
+        let resp = client
+            .post(format!("{}/chat/completions", base_url))
+            .bearer_auth(api_key)
+            .timeout(Duration::from_secs(60))
+            .json(&json!({
+                "model": "openweight-medium",
+                "temperature": 0.0,
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": "Tu es un auditeur factuel strict pour l'Université de Toulouse (SAPS-UT).\nTa mission : relire un brouillon de réponse face aux extraits documentaires vérifiés et corriger toute hallucination sans ajouter de commentaire.\nRègles impératives :\n1. Délibérations locales : supprime tout titre de délibération, numéro (DEL-...) ou date qui ne figure pas mot pour mot dans les extraits (`deliberation_territoriale`) et remplace-le par « à rapprocher des délibérations en vigueur ».\n2. Chercheurs, unités, codes RNSR, codes `UT-EXP-xxx`, chiffres/budgets : supprime ou corrige tout élément absent des extraits.\n3. Données DReV non validées : si une source mentionne « Non validée par l'unité » ou « DReV provisoire », assure-toi qu'une réserve explicite figure dans la réponse.\n4. Identité des experts : ne présente jamais un profil anonymisé `UT-EXP-xxx` comme confirmé nominativement, mais conserve les noms explicitement marqués « Confirmé ».\n5. Restitue directement la réponse finale corrigée en Markdown propre, sans préambule ni explication."
+                    },
+                    {
+                        "role": "user",
+                        "content": format!(
+                            "Question posée : {}\n\nExtraits documentaires vérifiés :\n{}\n\nBrouillon à auditer et corriger :\n{}",
+                            question, context_block, draft
+                        )
+                    }
+                ]
+            }))
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<Value>()
+            .await?;
+
+        let checked = resp["choices"][0]["message"]["content"]
+            .as_str()
+            .map(str::trim)
+            .unwrap_or("");
+        if checked.chars().count() < 80 {
+            Ok::<Option<String>, anyhow::Error>(None)
+        } else {
+            Ok(Some(checked.to_string()))
+        }
+    };
+
+    match req_fut.await {
+        Ok(Some(corrected)) => corrected,
+        Ok(None) => draft.to_string(),
+        Err(e) => {
+            eprintln!("[albert] auto-vérification ignorée ({}), conservation du brouillon.", e);
+            draft.to_string()
+        }
+    }
+}
+
+/// Contrôles déterministes post-génération :
+/// - ajoute une réserve explicite si au moins une fiche DReV sélectionnée porte « Non validée par l'unité » ;
+/// - rappelle « à rapprocher des délibérations en vigueur » si le texte évoque des délibérations sans source territoriale retenue.
+pub fn apply_deterministic_rag_guards(answer: &str, selected: &[(String, Value)]) -> String {
+    let mut unvalidated_labs: Vec<String> = Vec::new();
+    let mut has_delib_source = false;
+
+    for (content, meta) in selected {
+        let etype = meta.get("entity_type").and_then(|v| v.as_str()).unwrap_or("");
+        if etype == "deliberation_territoriale" {
+            has_delib_source = true;
+        }
+        let val_stat = meta
+            .get("validation_statut")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let is_unvalidated = val_stat.to_lowercase().contains("non valid")
+            || content.contains("Non validée par l'unité")
+            || content.contains("DReV provisoire");
+        if is_unvalidated {
+            let label = meta
+                .get("lab_acronym")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| {
+                    let rnsr = meta.get("rnsr").and_then(|v| v.as_str()).unwrap_or("").trim();
+                    if rnsr.is_empty() {
+                        s.to_string()
+                    } else {
+                        format!("{} ({})", s, rnsr)
+                    }
+                })
+                .unwrap_or_else(|| "fiche(s) DReV provisoire(s)".to_string());
+            if !unvalidated_labs.contains(&label) {
+                unvalidated_labs.push(label);
+            }
+        }
+    }
+
+    let mut out = answer.trim().to_string();
+
+    if !unvalidated_labs.is_empty() {
+        let lower = out.to_lowercase();
+        let already_has_reserve = lower.contains("réserve")
+            && (lower.contains("non valid") || lower.contains("provisoire"));
+        if !already_has_reserve {
+            let reserve_box = format!(
+                "> **Réserve méthodologique (données DReV non validées) :** plusieurs informations ci-dessous proviennent de fiches de compétences scientifiques DReV provisoires non encore validées par les unités concernées ({}). Les conclusions qui s'y appuient restent sous réserve de confirmation auprès des directions d'unités.\n\n",
+                unvalidated_labs.join(", ")
+            );
+            out = format!("{}{}", reserve_box, out);
+        }
+    }
+
+    if !has_delib_source {
+        let lower = out.to_lowercase();
+        if (lower.contains("délibération") || lower.contains("deliberation") || lower.contains("del-"))
+            && !lower.contains("à rapprocher des délibérations en vigueur")
+        {
+            out.push_str(
+                "\n\n> **Précision sur les délibérations :** aucune délibération de Toulouse Métropole ne figurant dans les extraits retenus pour cette requête, les orientations territoriales évoquées sont **à rapprocher des délibérations en vigueur** de la collectivité.",
+            );
+        }
+    }
+
+    out
+}
+
 /// Exécute le pipeline RAG complet Albert en ligne de commande.
 pub async fn ask_albert(
     client: &Client,
@@ -998,4 +1146,30 @@ pub async fn ask_albert(
     let result = query_albert_rag(client, collection_name, role, question).await?;
     println!("{}", result.answer);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_deterministic_guards_unvalidated_drev_and_delib() {
+        let selected = vec![(
+            "Fiche de compétences scientifiques UT (DReV) — Unité : GET ... Statut validation : Non validée par l'unité (DReV provisoire).".to_string(),
+            json!({
+                "entity_type": "ut_fiche_competence",
+                "lab_acronym": "GET",
+                "rnsr": "201119478D",
+                "validation_statut": "Non validée par l'unité (DReV provisoire)"
+            }),
+        )];
+
+        let res = apply_deterministic_rag_guards(
+            "Le laboratoire GET travaille sur l'hydrologie en lien avec la délibération locale sur l'eau.",
+            &selected,
+        );
+        assert!(res.contains("Réserve méthodologique (données DReV non validées)"));
+        assert!(res.contains("GET (201119478D)"));
+        assert!(res.contains("à rapprocher des délibérations en vigueur"));
+    }
 }

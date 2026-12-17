@@ -48,7 +48,7 @@ function roleShortTag(role) {
 }
 
 let currentRole = "mediateur";
-let currentAppVersion = "1.5.1";
+let currentAppVersion = "1.5.2";
 let lastRawMarkdown = "";
 let lastRagResult = null;
 let pendingDownloadUrl = "";

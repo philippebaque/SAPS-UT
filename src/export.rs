@@ -1069,20 +1069,62 @@ fn compose_nfd_latin_accents(s: &str) -> String {
 }
 
 fn normalize_non_winansi(s: &str) -> String {
-    compose_nfd_latin_accents(s)
-        .replace("1️⃣", "1.")
-        .replace("2️⃣", "2.")
-        .replace("3️⃣", "3.")
-        .replace("4️⃣", "4.")
-        .replace("5️⃣", "5.")
-        .replace('→', "->")
-        .replace('←', "<-")
-        .replace('↔', "<->")
+    let composed = compose_nfd_latin_accents(s)
+        .replace("0️⃣", "0. ")
+        .replace("1️⃣", "1. ")
+        .replace("2️⃣", "2. ")
+        .replace("3️⃣", "3. ")
+        .replace("4️⃣", "4. ")
+        .replace("5️⃣", "5. ")
+        .replace("6️⃣", "6. ")
+        .replace("7️⃣", "7. ")
+        .replace("8️⃣", "8. ")
+        .replace("9️⃣", "9. ")
+        .replace("→", "->")
+        .replace("←", "<-")
+        .replace("↔", "<->")
+        .replace("≥", ">=")
+        .replace("≤", "<=")
+        .replace("≈", "~=")
+        .replace("≠", "!=")
         .replace('✓', "[OK]")
-        .replace('⚠', "[!]")
-        .replace('\u{202F}', " ")
-        .replace('\u{2009}', " ")
-        .replace('\u{00A0}', " ")
+        .replace('✅', "[OK]")
+        .replace('❌', "[X]")
+        .replace("⚠", "[!]")
+        .replace("…", "...")
+        .replace("«\u{202F}", "\"")
+        .replace("«\u{00A0}", "\"")
+        .replace("« ", "\"")
+        .replace("\u{202F}»", "\"")
+        .replace("\u{00A0}»", "\"")
+        .replace(" »", "\"");
+
+    let mut out = String::with_capacity(composed.len());
+    for ch in composed.chars() {
+        match ch {
+            // Espaces spéciaux / insécables (fréquents avant ':', ';', '«', '»')
+            '\u{00A0}' | '\u{2000}'..='\u{200A}' | '\u{202F}' | '\u{205F}' | '\u{3000}' => {
+                out.push(' ')
+            }
+            // Caractères invisibles / sélecteurs d'emoji / césure conditionnelle
+            '\u{00AD}' | '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{FEFF}' | '\u{FE0E}'
+            | '\u{FE0F}' | '\u{20E3}' => {}
+            // Tous les tirets Unicode (y compris tiret insécable U+2011, demi-cadratin, cadratin, moins)
+            '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2013}' | '\u{2014}' | '\u{2015}'
+            | '\u{2212}' => out.push('-'),
+            // Apostrophes et guillemets simples typographiques
+            '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{2032}' | '\u{02BC}' => out.push('\''),
+            // Guillemets doubles (français et anglais)
+            '\u{201C}' | '\u{201D}' | '\u{201E}' | '\u{2033}' | '\u{00AB}' | '\u{00BB}'
+            | '\u{2039}' | '\u{203A}' => out.push('"'),
+            other => out.push(other),
+        }
+    }
+
+    out.split('\n')
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn char_to_winansi(ch: char) -> Option<u8> {
@@ -1855,5 +1897,19 @@ mod tests {
             ),
             "saps-ut-plateformes-experts-robotique-mediateur-ut.pdf"
         );
+    }
+
+    #[test]
+    fn test_pdf_cleans_dashes_quotes_and_spaces() {
+        let mut payload = sample_payload();
+        payload.title = Some("« Agro‑écologie » — Synthèse d’aide".to_string());
+        payload.answer = "1️⃣ **Données non‑validées** : “l’UT” – `TEST‑01` « provisoire ».".to_string();
+        let bytes = export_pdf(&payload).expect("PDF export should clean typography");
+        let pdf_str = String::from_utf8_lossy(&bytes);
+        assert!(pdf_str.contains("Agro-\\351cologie"));
+        assert!(pdf_str.contains("non-valid\\351es"));
+        assert!(pdf_str.contains("l'UT"));
+        assert!(pdf_str.contains("TEST-01"));
+        assert!(pdf_str.contains("\"provisoire\""));
     }
 }

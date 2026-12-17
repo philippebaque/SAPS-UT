@@ -322,11 +322,28 @@ pub struct DrevUnit {
 #[derive(Debug, Clone, Serialize)]
 pub struct SurveyExpertRow {
     pub row_number: usize,
+    pub expert_name: Option<String>,
+    pub expert_first_name: Option<String>,
+    pub expert_id_hal: Option<String>,
+    pub expert_lab: Option<String>,
     pub consent: String,
     pub available_for_expertise: bool,
     pub follow_only: bool,
     pub themes: String,
     pub statut: String,
+}
+
+impl SurveyExpertRow {
+    pub fn full_name(&self) -> Option<String> {
+        let last = self.expert_name.as_deref().map(str::trim).unwrap_or("");
+        let first = self.expert_first_name.as_deref().map(str::trim).unwrap_or("");
+        match (first.is_empty(), last.is_empty()) {
+            (false, false) => Some(format!("{} {}", first, last)),
+            (true, false) => Some(last.to_string()),
+            (false, true) => Some(first.to_string()),
+            (true, true) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -344,6 +361,7 @@ pub struct CandidateResearcher {
 pub struct ExpertIdentificationProposal {
     pub row_number: usize,
     pub respondent_id: String,
+    pub declared_expert_name: Option<String>,
     pub consent: String,
     pub statut: String,
     pub themes: String,
@@ -514,7 +532,22 @@ fn parse_shared_strings_xml(xml: &str) -> Vec<String> {
     strings
 }
 
-/// Parse un fichier Excel (.xlsx) en Rust pur via `zip` (colonnes A, B, C strictement indexées par lettre).
+fn normalize_header_label(raw: &str) -> String {
+    let mut out = String::new();
+    for ch in raw.chars() {
+        if let Some(f) = fold_char_ascii(ch) {
+            out.push_str(f);
+        } else if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+        } else {
+            out.push(' ');
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Parse un fichier Excel (.xlsx) en Rust pur via `zip`, avec détection dynamique des colonnes d'en-tête
+/// (y compris une éventuelle colonne `Nom` / `Prénom` / `Expert` / `IdHAL` / `Laboratoire` non anonymisée).
 pub fn parse_xlsx_survey(path: &Path) -> Result<Vec<SurveyExpertRow>> {
     let file = fs::File::open(path)
         .with_context(|| format!("Impossible d'ouvrir le fichier Excel {}", path.display()))?;
@@ -538,6 +571,14 @@ pub fn parse_xlsx_survey(path: &Path) -> Result<Vec<SurveyExpertRow>> {
     let mut sheet_xml = String::new();
     archive.by_name(&sheet_name)?.read_to_string(&mut sheet_xml)?;
 
+    let mut col_consent = "A".to_string();
+    let mut col_themes = "B".to_string();
+    let mut col_statut = "C".to_string();
+    let mut col_name: Option<String> = None;
+    let mut col_first_name: Option<String> = None;
+    let mut col_id_hal: Option<String> = None;
+    let mut col_lab: Option<String> = None;
+
     let mut rows_out = Vec::new();
     let mut pos = 0usize;
     while let Some(rel_r) = sheet_xml[pos..].find("<row ") {
@@ -555,10 +596,6 @@ pub fn parse_xlsx_survey(path: &Path) -> Result<Vec<SurveyExpertRow>> {
         };
         let r_body = &sheet_xml[r_body_start..r_body_start + r_close_rel];
         pos = r_body_start + r_close_rel + 6;
-
-        if row_num <= 1 {
-            continue;
-        }
 
         let mut cols: HashMap<String, String> = HashMap::new();
         let mut cpos = 0usize;
@@ -608,11 +645,67 @@ pub fn parse_xlsx_survey(path: &Path) -> Result<Vec<SurveyExpertRow>> {
             }
         }
 
-        let consent = cols.remove("A").unwrap_or_default();
-        let themes = cols.remove("B").unwrap_or_default();
-        let statut = cols.remove("C").unwrap_or_default();
+        if row_num <= 1 {
+            // Détection dynamique des en-têtes (sans dépendre d'un ordre de colonnes figé)
+            let mut matched_any = false;
+            for (col, val) in &cols {
+                let h = normalize_header_label(val);
+                if h.is_empty() {
+                    continue;
+                }
+                if h.contains("prenom") {
+                    col_first_name = Some(col.clone());
+                    matched_any = true;
+                } else if h.contains("idhal") || h == "hal" || h.contains("orcid") {
+                    col_id_hal = Some(col.clone());
+                    matched_any = true;
+                } else if h.contains("labo") || h.contains("unite") || h.contains("rnsr") || h.contains("structure") {
+                    col_lab = Some(col.clone());
+                    matched_any = true;
+                } else if h.contains("statut") || h.contains("fonction") || h.contains("corps") || h.contains("profil") {
+                    col_statut = col.clone();
+                    matched_any = true;
+                } else if h.contains("theme") || h.contains("expertise") || h.contains("domaine") || h.contains("competence") || h.contains("sujet") {
+                    col_themes = col.clone();
+                    matched_any = true;
+                } else if (h.contains("nom") && !h.contains("anony")) || h.contains("identit") || h.contains("chercheur") || h.contains("personne") || h == "expert" || h == "experts" {
+                    col_name = Some(col.clone());
+                    matched_any = true;
+                } else if h.contains("souhait") || h.contains("consent") || h.contains("accord") || h.contains("dispositif") || h.contains("repond") {
+                    col_consent = col.clone();
+                    matched_any = true;
+                }
+            }
+            if matched_any || row_num == 1 {
+                continue;
+            }
+        }
 
-        if consent.is_empty() && themes.is_empty() && statut.is_empty() {
+        let consent = cols.remove(&col_consent).unwrap_or_default();
+        let themes = cols.remove(&col_themes).unwrap_or_default();
+        let statut = cols.remove(&col_statut).unwrap_or_default();
+        let expert_name = col_name
+            .as_ref()
+            .and_then(|c| cols.remove(c))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let expert_first_name = col_first_name
+            .as_ref()
+            .and_then(|c| cols.remove(c))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let expert_id_hal = col_id_hal
+            .as_ref()
+            .and_then(|c| cols.remove(c))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        let expert_lab = col_lab
+            .as_ref()
+            .and_then(|c| cols.remove(c))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        if consent.is_empty() && themes.is_empty() && statut.is_empty() && expert_name.is_none() {
             continue;
         }
 
@@ -622,6 +715,10 @@ pub fn parse_xlsx_survey(path: &Path) -> Result<Vec<SurveyExpertRow>> {
 
         rows_out.push(SurveyExpertRow {
             row_number: row_num,
+            expert_name,
+            expert_first_name,
+            expert_id_hal,
+            expert_lab,
             consent,
             available_for_expertise,
             follow_only,
@@ -1452,13 +1549,15 @@ async fn match_respondents_to_experts(
 
     for (p_idx, row) in survey_rows.iter().enumerate() {
         let resp_id = format!("UT-EXP-{:03}", row.row_number);
+        let declared_name = row.full_name();
         let q_tokens = extract_keywords(&row.themes);
         let q_raw_lower = row.themes.to_lowercase();
 
-        if q_tokens.is_empty() {
+        if q_tokens.is_empty() && declared_name.is_none() {
             proposals.push(ExpertIdentificationProposal {
                 row_number: row.row_number,
                 respondent_id: resp_id,
+                declared_expert_name: None,
                 consent: row.consent.clone(),
                 statut: row.statut.clone(),
                 themes: row.themes.clone(),
@@ -1573,7 +1672,40 @@ async fn match_respondents_to_experts(
         }
         res_scores.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
 
-        let mut candidates = drev_candidates;
+        let mut candidates: Vec<CandidateResearcher> = Vec::new();
+        if let Some(ref decl_name) = declared_name {
+            let norm_decl = normalize_header_label(decl_name);
+            let hal_match = researchers
+                .iter()
+                .find(|r| normalize_header_label(&r.name) == norm_decl);
+            let id_hal = row
+                .expert_id_hal
+                .clone()
+                .filter(|s| !s.is_empty())
+                .or_else(|| hal_match.map(|r| r.id_hal.clone()))
+                .unwrap_or_default();
+            let lab = row
+                .expert_lab
+                .clone()
+                .filter(|s| !s.is_empty())
+                .or_else(|| hal_match.map(|r| r.labs.clone()))
+                .unwrap_or_else(|| matched_labs.join(", "));
+            let rnsr = hal_match.map(|r| r.rnsr.clone()).unwrap_or_default();
+            candidates.push(CandidateResearcher {
+                name: decl_name.clone(),
+                id_hal,
+                lab,
+                rnsr,
+                confidence: "Confirmé (Enquête UT)".to_string(),
+                score: 100.0,
+                evidence: "Identité renseignée directement dans le classeur Excel UT".to_string(),
+            });
+        }
+        for c in drev_candidates {
+            if !candidates.iter().any(|x| x.name.eq_ignore_ascii_case(&c.name)) {
+                candidates.push(c);
+            }
+        }
         for (sc, ov, r) in res_scores.into_iter().take(3) {
             if candidates.iter().any(|c| c.name.eq_ignore_ascii_case(&r.name)) {
                 continue;
@@ -1596,7 +1728,7 @@ async fn match_respondents_to_experts(
             });
         }
 
-        if verify_with_hal && (row.available_for_expertise || row.follow_only) {
+        if declared_name.is_none() && verify_with_hal && (row.available_for_expertise || row.follow_only) {
             let mut hal_kw: Vec<String> = q_tokens.iter().take(4).cloned().collect();
             for ek in drev_en_boost.iter().take(2) {
                 if !hal_kw.contains(ek) {
@@ -1618,6 +1750,7 @@ async fn match_respondents_to_experts(
         proposals.push(ExpertIdentificationProposal {
             row_number: row.row_number,
             respondent_id: resp_id,
+            declared_expert_name: declared_name,
             consent: row.consent.clone(),
             statut: row.statut.clone(),
             themes: row.themes.clone(),
@@ -1711,17 +1844,32 @@ fn build_ut_experts_docs(proposals: &[ExpertIdentificationProposal]) -> Vec<Albe
                 .join(" ; ")
         };
 
-        let text = format!(
-            "Expert volontaire UT (Enquête interne — {}, ligne Excel {}, statut : {}, consentement : {}). Thématiques d'expertise déclarées : {}. Laboratoires UT probables : {}. Équipes DReV rapprochées : {}. Pistes d'identification chercheurs HAL/DReV (à confirmer ultérieurement) : {}.",
-            p.respondent_id,
-            p.row_number,
-            p.statut,
-            p.consent,
-            p.themes,
-            labs_str,
-            teams_str,
-            cands_str
-        );
+        let text = if let Some(ref decl_name) = p.declared_expert_name {
+            format!(
+                "Expert volontaire UT identifié (Enquête interne — {}, nom confirmé : {}, ligne Excel {}, statut : {}, consentement : {}). Thématiques d'expertise déclarées : {}. Laboratoires UT rattachés/probables : {}. Équipes DReV rapprochées : {}. Fiche chercheur / pistes complémentaires : {}.",
+                p.respondent_id,
+                decl_name,
+                p.row_number,
+                p.statut,
+                p.consent,
+                p.themes,
+                labs_str,
+                teams_str,
+                cands_str
+            )
+        } else {
+            format!(
+                "Expert volontaire UT anonymisé (Enquête interne — {}, identité nominative non fournie dans le classeur source, ligne Excel {}, statut : {}, consentement : {}). Thématiques d'expertise déclarées : {}. Laboratoires UT probables : {}. Équipes DReV rapprochées : {}. Pistes d'identification chercheurs HAL/DReV (à confirmer ultérieurement) : {}.",
+                p.respondent_id,
+                p.row_number,
+                p.statut,
+                p.consent,
+                p.themes,
+                labs_str,
+                teams_str,
+                cands_str
+            )
+        };
 
         docs.push(AlbertDocument {
             id: format!("ut_expert_row_{}", p.row_number),
@@ -1729,10 +1877,12 @@ fn build_ut_experts_docs(proposals: &[ExpertIdentificationProposal]) -> Vec<Albe
             metadata: json!({
                 "entity_type": "ut_expert_enquete",
                 "respondent_id": p.respondent_id,
+                "expert_name": p.declared_expert_name.clone().unwrap_or_default(),
+                "identification_statut": if p.declared_expert_name.is_some() { "Confirmée (Enquête UT)" } else { "Anonymisée (pistes à confirmer)" },
                 "consentement": p.consent,
                 "statut": p.statut,
                 "labos_probables": labs_str,
-                "source_ut": "Enquête Experts UT 15dec2026"
+                "source_ut": "Enquête Experts UT"
             }),
         });
     }
@@ -1749,16 +1899,27 @@ fn write_identification_reports(
 
     fs::write(&json_path, serde_json::to_string_pretty(proposals)?)?;
 
+    let declared_count = proposals.iter().filter(|p| p.declared_expert_name.is_some()).count();
     let mut md = String::new();
-    md.push_str("# Proposition d'identification des experts UT (Enquête 15 déc. 2026 × Fiches DReV × HAL)\n\n");
-    md.push_str("> **Note méthodologique :** Le fichier Excel source est anonymisé. Les noms ci-dessous sont des **pistes de rapprochement** générées automatiquement à partir des compétences DReV, des responsables d'équipes et des publications HAL UT (2022–2026), à valider en Phase 2.\n\n");
-    md.push_str("| ID | Ligne | Consentement | Statut | Thématiques (extrait) | Labo(s) UT probable(s) | Chercheurs candidats proposés |\n");
-    md.push_str("| --- | --- | --- | --- | --- | --- | --- |\n");
+    md.push_str("# Répertoire & pré-identification des experts UT (Enquête UT × Fiches DReV × HAL)\n\n");
+    if declared_count == proposals.len() && declared_count > 0 {
+        md.push_str("> **Note méthodologique :** Toutes les lignes du classeur Excel comportent l'identité de l'expert renseignée.\n\n");
+    } else if declared_count > 0 {
+        md.push_str(&format!(
+            "> **Note méthodologique :** {} ligne(s) comportent l'identité directe de l'expert ; les autres profils sont anonymisés avec des pistes HAL/DReV à confirmer.\n\n",
+            declared_count
+        ));
+    } else {
+        md.push_str("> **Note méthodologique :** Le fichier Excel source actuel est anonymisé (sans colonne nom d'expert). Les noms ci-dessous sont des **pistes de rapprochement** générées automatiquement à partir des compétences DReV, des responsables d'équipes et des publications HAL UT (2022–2026). Dès l'ajout d'une colonne `Nom` / `Identité` dans le classeur source (quel que soit son nom de fichier), les experts seront référencés directement.\n\n");
+    }
+    md.push_str("| ID | Ligne | Nom déclaré | Consentement | Statut | Thématiques (extrait) | Labo(s) UT probable(s) | Chercheurs candidats / Confirmés |\n");
+    md.push_str("| --- | --- | --- | --- | --- | --- | --- | --- |\n");
 
-    let mut csv = String::from("\u{FEFF}ID;Ligne;Consentement;Statut;Thematiques;Labos_UT_Probables;Equipes_DReV;Candidats_Chercheurs\n");
+    let mut csv = String::from("\u{FEFF}ID;Ligne;Nom_Declare;Consentement;Statut;Thematiques;Labos_UT_Probables;Equipes_DReV;Candidats_Chercheurs\n");
     let csv_esc = |s: &str| format!("\"{}\"", s.replace('"', "\"\"").replace(['\r', '\n'], " "));
 
     for p in proposals {
+        let decl = p.declared_expert_name.as_deref().unwrap_or("(anonymisé)");
         let excerpt: String = p.themes.replace(['\r', '\n'], " ").chars().take(90).collect();
         let labs = p.matched_ut_labs.join(", ");
         let teams = p.matched_ut_teams.join(" ; ");
@@ -1776,9 +1937,10 @@ fn write_identification_reports(
             .join(" ; ");
 
         md.push_str(&format!(
-            "| {} | {} | {} | {} | {} | {} | {} |\n",
+            "| {} | {} | {} | {} | {} | {} | {} | {} |\n",
             p.respondent_id,
             p.row_number,
+            decl.replace('|', "/"),
             p.consent.replace('|', "/"),
             p.statut.replace('|', "/"),
             excerpt.replace('|', "/"),
@@ -1787,9 +1949,10 @@ fn write_identification_reports(
         ));
 
         csv.push_str(&format!(
-            "{};{};{};{};{};{};{};{}\n",
+            "{};{};{};{};{};{};{};{};{}\n",
             csv_esc(&p.respondent_id),
             p.row_number,
+            csv_esc(p.declared_expert_name.as_deref().unwrap_or("")),
             csv_esc(&p.consent),
             csv_esc(&p.statut),
             csv_esc(&p.themes),
@@ -1883,10 +2046,28 @@ pub async fn run_ut_import(
         units.len()
     );
 
-    // Trouver le fichier Excel des experts UT (y compris en sous-dossier éventuel)
+    // Trouver le fichier Excel des experts UT quel que soit son nom (en ignorant les fichiers temporaires ~$)
     let mut xlsx_paths: Vec<PathBuf> = Vec::new();
     collect_files_by_ext(data_dir, "xlsx", &mut xlsx_paths)?;
-    xlsx_paths.sort();
+    xlsx_paths.retain(|p| {
+        !p.file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .starts_with("~$")
+    });
+    xlsx_paths.sort_by_key(|p| {
+        let name = p
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let priority = if name.contains("expert") || name.contains("repond") || name.contains("theme") {
+            0
+        } else {
+            1
+        };
+        (priority, name)
+    });
     let xlsx_path = xlsx_paths.into_iter().next();
 
     let mut survey_rows = Vec::new();
@@ -2008,10 +2189,42 @@ mod tests {
 
         assert_eq!(rows.len(), 2);
         assert!(rows[0].available_for_expertise);
+        assert!(rows[0].full_name().is_none());
         assert_eq!(rows[0].themes, "Hydrologie & sols");
         let r12 = rows.iter().find(|r| r.row_number == 12).expect("Ligne 12 présente");
         assert_eq!(r12.consent, "Non");
         assert_eq!(r12.themes, "");
         assert_eq!(r12.statut, "Chercheur·e");
+    }
+
+    #[test]
+    fn test_parse_xlsx_with_expert_name_column() {
+        use std::io::Write;
+        let tmp = std::env::temp_dir().join(format!("test_saps_ut_named_{}.xlsx", std::process::id()));
+        let file = fs::File::create(&tmp).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+
+        zip.start_file("xl/sharedStrings.xml", opts).unwrap();
+        zip.write_all(
+            r#"<?xml version="1.0" encoding="UTF-8"?><sst><si><t>Nom</t></si><si><t>Prénom</t></si><si><t>IdHAL</t></si><si><t>Thématiques d'expertise</t></si><si><t>Consentement</t></si><si><t>Statut</t></si><si><t>DUPONT</t></si><si><t>Camille</t></si><si><t>camille-dupont</t></si><si><t>Hydrologie urbaine</t></si><si><t>Oui, en tant qu'expert·e</t></si><si><t>Chercheur·e</t></si></sst>"#.as_bytes(),
+        )
+        .unwrap();
+
+        zip.start_file("xl/worksheets/sheet1.xml", opts).unwrap();
+        zip.write_all(
+            r#"<?xml version="1.0" encoding="UTF-8"?><worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c><c r="D1" t="s"><v>3</v></c><c r="E1" t="s"><v>4</v></c><c r="F1" t="s"><v>5</v></c></row><row r="2"><c r="A2" t="s"><v>6</v></c><c r="B2" t="s"><v>7</v></c><c r="C2" t="s"><v>8</v></c><c r="D2" t="s"><v>9</v></c><c r="E2" t="s"><v>10</v></c><c r="F2" t="s"><v>11</v></c></row></sheetData></worksheet>"#.as_bytes(),
+        )
+        .unwrap();
+        zip.finish().unwrap();
+
+        let rows = parse_xlsx_survey(&tmp).expect("Excel nommé lisible");
+        let _ = fs::remove_file(&tmp);
+
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].full_name().as_deref(), Some("Camille DUPONT"));
+        assert_eq!(rows[0].expert_id_hal.as_deref(), Some("camille-dupont"));
+        assert_eq!(rows[0].themes, "Hydrologie urbaine");
+        assert!(rows[0].available_for_expertise);
     }
 }
