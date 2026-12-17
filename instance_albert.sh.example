@@ -2,7 +2,7 @@
 # Copier ce fichier vers instance_albert.sh (ignoré par git) et renseigner votre jeton Albert API.
 export ALBERT_API_KEY="votre_jeton_bearer_proconnect"
 
-# 1. Moissonnage des sources ouvertes (et import auto data_ut/ si présent)
+# 1. Moissonnage des sources ouvertes + dépôt UT (fichiers.numerique.gouv.fr)
 ./target/release/saps_harvester harvest
 
 # 2. Indexation dans Albert API

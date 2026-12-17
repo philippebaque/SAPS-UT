@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SAPS-UT v1.5.0 — Aide à la décision (Université de Toulouse)</title>
+  <title>SAPS-UT v1.5.1 — Aide à la décision (Université de Toulouse)</title>
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -17,7 +17,7 @@
         </div>
         <img src="favicon.svg" alt="SAPS-UT" class="brand-logo">
         <div class="brand">
-          <h1>SAPS-UT · Moteur d'aide à la décision <button type="button" class="ver-badge ver-btn" id="headerVerBadge" title="Cliquer pour vérifier les mises à jour">v1.5.0</button></h1>
+          <h1>SAPS-UT · Moteur d'aide à la décision <button type="button" class="ver-badge ver-btn" id="headerVerBadge" title="Cliquer pour vérifier les mises à jour">v1.5.1</button></h1>
           <p>Université de Toulouse / COMUE · HAL · Data ANR SAPS · scanR · Toulouse Métropole</p>
         </div>
       </div>
@@ -46,11 +46,14 @@
           <label for="defaultColInput">Collection par défaut</label>
           <input id="defaultColInput" type="text" value="SAPS Toulouse" />
         </div>
+        <div class="field-group" style="grid-column: 1 / -1;">
+          <label for="utDriveUrlInput">Dépôt UT distant (<code>fichiers.numerique.gouv.fr</code> — lu uniquement au moissonnage)</label>
+          <input id="utDriveUrlInput" type="url" value="https://fichiers.numerique.gouv.fr/explorer/items/365b6a6c-fa9d-4448-9be4-4b6f2ccb870a" placeholder="https://fichiers.numerique.gouv.fr/explorer/items/... (laisser vide pour ignorer)" />
+        </div>
       </div>
       <div class="desktop-actions">
         <button type="button" class="btn-primary" id="saveCfgBtn">Enregistrer la configuration</button>
-        <button type="button" class="btn-secondary" id="harvestBtn">Moissonner les données (HAL / ANR / scanR / Métropole)</button>
-        <button type="button" class="btn-secondary" id="importUtBtn">Importer données UT (PDF + Excel)</button>
+        <button type="button" class="btn-secondary" id="harvestBtn">Moissonner les données (Open Data + Dépôt UT)</button>
         <button type="button" class="btn-secondary" id="pushBtn">Indexer dans Albert (--replace)</button>
         <button type="button" class="btn-secondary" id="checkUpdateBtn">Vérifier les mises à jour</button>
       </div>
@@ -122,7 +125,7 @@
     </section>
 
     <footer class="app-footer" id="appFooter">
-      SAPS-UT <strong>v1.5.0</strong> (16 décembre 2026) · © 2026 <strong>Philippe BAQUÉ</strong> — <a href="mailto:philippe@baque.fr">philippe@baque.fr</a>
+      SAPS-UT <strong>v1.5.1</strong> (17 décembre 2026) · © 2026 <strong>Philippe BAQUÉ</strong> — <a href="mailto:philippe@baque.fr">philippe@baque.fr</a>
     </footer>
   </main>
 

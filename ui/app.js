@@ -48,7 +48,7 @@ function roleShortTag(role) {
 }
 
 let currentRole = "mediateur";
-let currentAppVersion = "1.5.0";
+let currentAppVersion = "1.5.1";
 let lastRawMarkdown = "";
 let lastRagResult = null;
 let pendingDownloadUrl = "";
@@ -628,14 +628,16 @@ async function initDesktopOrWeb() {
     } catch (_) {}
     document.getElementById("saveCfgBtn").style.display = "none";
     document.getElementById("harvestBtn").style.display = "none";
-    const importUtBtnWeb = document.getElementById("importUtBtn");
-    if (importUtBtnWeb) importUtBtnWeb.style.display = "none";
     document.getElementById("pushBtn").style.display = "none";
+    const utDriveInputWeb = document.getElementById("utDriveUrlInput");
+    if (utDriveInputWeb) utDriveInputWeb.disabled = true;
     apiKeyInput.disabled = true;
     apiKeyInput.placeholder = "Mode Web CLI : jeton lu depuis ALBERT_API_KEY / instance_albert.sh";
     document.getElementById("checkUpdateBtn").addEventListener("click", () => checkUpdates(true));
     return;
   }
+
+  const utDriveUrlInput = document.getElementById("utDriveUrlInput");
 
   try {
     const cfg = await invoke("get_desktop_config");
@@ -644,9 +646,12 @@ async function initDesktopOrWeb() {
       collectionInput.value = cfg.collection;
       defaultColInput.value = cfg.collection;
     }
+    if (utDriveUrlInput && typeof cfg.ut_drive_url === "string") {
+      utDriveUrlInput.value = cfg.ut_drive_url;
+    }
     if (cfg.has_api_key) {
       apiKeyInput.placeholder = `Clé configurée (${cfg.api_key_masked})`;
-      const utStatus = cfg.has_ut_data ? "Données UT DReV/Experts : prêtes" : "Données UT : non importées";
+      const utStatus = cfg.has_ut_data ? "Données UT DReV/Experts : prêtes" : "Données UT : non moissonnées";
       desktopMsg.textContent = cfg.has_local_data
         ? `Clé API prête · Données locales prêtes (${cfg.data_dir}) · ${utStatus}.`
         : `Clé API prête · Aucune donnée locale dans ${cfg.data_dir}.`;
@@ -663,9 +668,13 @@ async function initDesktopOrWeb() {
     try {
       const cfg = await invoke("save_desktop_config", {
         apiKey: apiKeyInput.value.trim() || null,
-        collection: defaultColInput.value.trim() || null
+        collection: defaultColInput.value.trim() || null,
+        utDriveUrl: utDriveUrlInput ? utDriveUrlInput.value.trim() : null
       });
       collectionInput.value = cfg.collection;
+      if (utDriveUrlInput && typeof cfg.ut_drive_url === "string") {
+        utDriveUrlInput.value = cfg.ut_drive_url;
+      }
       if (cfg.has_api_key) {
         apiKeyInput.value = "";
         apiKeyInput.placeholder = `Clé configurée (${cfg.api_key_masked})`;
@@ -680,35 +689,19 @@ async function initDesktopOrWeb() {
   document.getElementById("harvestBtn").addEventListener("click", async (e) => {
     const btn = e.currentTarget;
     btn.disabled = true;
-    desktopMsg.textContent = "Moissonnage en cours (AureHAL, HAL, ANR SAPS, scanR, Toulouse Métropole)…";
+    desktopMsg.textContent = "Moissonnage en cours (AureHAL, HAL, ANR SAPS, scanR, Métropole + Dépôt UT)…";
     try {
-      const sum = await invoke("run_harvest_cmd");
+      const sum = await invoke("run_harvest_cmd", {
+        utDriveUrl: utDriveUrlInput ? utDriveUrlInput.value.trim() : null
+      });
       desktopMsg.textContent =
-        `Moissonnage terminé : ${sum.labs} labos, ${sum.researchers} chercheurs, ${sum.saps_projects} projets SAPS, ${sum.deliberations} délibérations (${sum.output_dir}).`;
+        `Moissonnage terminé : ${sum.labs} labos, ${sum.researchers} chercheurs, ${sum.saps_projects} projets SAPS, ${sum.deliberations} délibérations, ${sum.ut_units} unités DReV UT, ${sum.ut_experts} experts UT (${sum.output_dir}).`;
     } catch (err) {
       desktopMsg.textContent = `Erreur moissonnage : ${err}`;
     } finally {
       btn.disabled = false;
     }
   });
-
-  const importUtBtn = document.getElementById("importUtBtn");
-  if (importUtBtn) {
-    importUtBtn.addEventListener("click", async (e) => {
-      const btn = e.currentTarget;
-      btn.disabled = true;
-      desktopMsg.textContent = "Import des fiches UT (DReV PDF) & experts volontaires (Excel + HAL)…";
-      try {
-        const sum = await invoke("import_ut_data_cmd", { verifyHal: true, dataDir: null });
-        desktopMsg.textContent =
-          `Import UT terminé : ${sum.pdf_units} unités DReV (${sum.competence_docs} fiches), ${sum.active_experts} experts UT actifs · Rapport : ${sum.report_md_path}`;
-      } catch (err) {
-        desktopMsg.textContent = `Erreur import UT : ${err}`;
-      } finally {
-        btn.disabled = false;
-      }
-    });
-  }
 
   document.getElementById("pushBtn").addEventListener("click", async (e) => {
     const btn = e.currentTarget;

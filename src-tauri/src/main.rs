@@ -7,9 +7,11 @@ use saps_harvester::albert::{
 use saps_harvester::export::{
     export_markdown, export_odt, export_pdf, suggest_export_filename, ExportFormat, ExportPayload,
 };
-use saps_harvester::harvester::{build_http_client, run_harvest, HarvestSummary};
+use saps_harvester::harvester::{
+    build_http_client, run_harvest_with_ut_url, HarvestSummary,
+};
 use saps_harvester::updater::{check_latest_release, get_app_info, AppInfo, UpdateCheckResult};
-use saps_harvester::ut_data::{run_ut_import, UtImportSummary};
+use saps_harvester::ut_data::DEFAULT_UT_DRIVE_URL;
 use saps_harvester::Client;
 use serde::{Deserialize, Serialize};
 use std::env;
@@ -24,6 +26,8 @@ use tauri_plugin_dialog::DialogExt;
 struct DesktopConfig {
     api_key: String,
     collection: String,
+    #[serde(default)]
+    ut_drive_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -31,6 +35,7 @@ struct DesktopConfigView {
     has_api_key: bool,
     api_key_masked: String,
     collection: String,
+    ut_drive_url: String,
     data_dir: String,
     has_local_data: bool,
     has_ut_data: bool,
@@ -108,20 +113,26 @@ fn effective_output_dir(state: &AppState) -> PathBuf {
     }
 }
 
-fn effective_data_ut_dir(state: &AppState) -> Option<PathBuf> {
-    let mut candidates = vec![
-        PathBuf::from("data_ut"),
-        state.app_data_dir.join("data_ut"),
-    ];
-    if let Ok(exe) = env::current_exe() {
-        if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("data_ut"));
-            if let Some(p1) = dir.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
-                candidates.push(p1.join("data_ut"));
-            }
+fn effective_ut_drive_url(override_url: Option<&str>, state: &AppState) -> Option<String> {
+    if let Some(raw) = override_url {
+        let trimmed = raw.trim();
+        return if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed.to_string())
+        };
+    }
+    if let Ok(guard) = state.config.lock() {
+        if let Some(saved) = guard.ut_drive_url.as_deref() {
+            let trimmed = saved.trim();
+            return if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed.to_string())
+            };
         }
     }
-    candidates.into_iter().find(|p| p.is_dir())
+    Some(DEFAULT_UT_DRIVE_URL.to_string())
 }
 
 fn mask_key(key: &str) -> String {
@@ -149,11 +160,13 @@ fn get_desktop_config(state: State<'_, AppState>) -> DesktopConfigView {
     let out_dir = effective_output_dir(&state);
     let has_local_data = out_dir.join("albert_laboratoires.json").exists();
     let has_ut_data = out_dir.join("albert_ut_competences.json").exists();
+    let ut_drive_url = effective_ut_drive_url(None, &state).unwrap_or_default();
 
     DesktopConfigView {
         has_api_key: key.is_some(),
         api_key_masked: key.as_deref().map(mask_key).unwrap_or_default(),
         collection,
+        ut_drive_url,
         data_dir: out_dir.display().to_string(),
         has_local_data,
         has_ut_data,
@@ -165,6 +178,7 @@ fn get_desktop_config(state: State<'_, AppState>) -> DesktopConfigView {
 fn save_desktop_config(
     api_key: Option<String>,
     collection: Option<String>,
+    ut_drive_url: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<DesktopConfigView, String> {
     {
@@ -180,6 +194,9 @@ fn save_desktop_config(
             if !trimmed.is_empty() {
                 guard.collection = trimmed.to_string();
             }
+        }
+        if let Some(u) = ut_drive_url {
+            guard.ut_drive_url = Some(u.trim().to_string());
         }
         if let Some(parent) = state.config_path.parent() {
             fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -249,49 +266,13 @@ async fn ask_albert(
 }
 
 #[tauri::command]
-async fn run_harvest_cmd(state: State<'_, AppState>) -> Result<HarvestSummary, String> {
-    let out_dir = effective_output_dir(&state);
-    let summary = run_harvest(&state.client, &out_dir)
-        .await
-        .map_err(|e| e.to_string())?;
-    if let Some(ut_dir) = effective_data_ut_dir(&state) {
-        let _ = run_ut_import(&state.client, &ut_dir, &out_dir, true).await;
-    }
-    Ok(summary)
-}
-
-#[tauri::command]
-async fn import_ut_data_cmd(
-    app: AppHandle,
-    data_dir: Option<String>,
-    verify_hal: Option<bool>,
+async fn run_harvest_cmd(
+    ut_drive_url: Option<String>,
     state: State<'_, AppState>,
-) -> Result<UtImportSummary, String> {
+) -> Result<HarvestSummary, String> {
     let out_dir = effective_output_dir(&state);
-    let ut_dir = if let Some(raw) = data_dir.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-        PathBuf::from(raw)
-    } else if let Some(found) = effective_data_ut_dir(&state) {
-        found
-    } else {
-        let picked = app
-            .dialog()
-            .file()
-            .set_title("Sélectionner le dossier des données UT (CartographieUT + Excel experts)")
-            .blocking_pick_folder();
-        match picked {
-            Some(fp) => fp
-                .into_path()
-                .map_err(|e| format!("Chemin du dossier UT invalide : {}", e))?,
-            None => {
-                return Err(format!(
-                    "Import UT annulé. Placez vos PDF et fichier Excel dans 'data_ut/' ou '{}' ou sélectionnez le dossier.",
-                    state.app_data_dir.join("data_ut").display()
-                ));
-            }
-        }
-    };
-
-    run_ut_import(&state.client, &ut_dir, &out_dir, verify_hal.unwrap_or(true))
+    let effective_url = effective_ut_drive_url(ut_drive_url.as_deref(), &state);
+    run_harvest_with_ut_url(&state.client, &out_dir, effective_url.as_deref())
         .await
         .map_err(|e| e.to_string())
 }
@@ -461,7 +442,6 @@ fn main() {
             check_status,
             ask_albert,
             run_harvest_cmd,
-            import_ut_data_cmd,
             push_albert_cmd,
             check_for_updates,
             open_download_and_quit,

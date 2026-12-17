@@ -1251,7 +1251,23 @@ pub struct HarvestSummary {
     pub researchers: usize,
     pub saps_projects: usize,
     pub deliberations: usize,
+    pub ut_units: usize,
+    pub ut_experts: usize,
     pub output_dir: String,
+}
+
+fn resolve_default_ut_drive_url() -> Option<String> {
+    match std::env::var("UT_DRIVE_URL") {
+        Ok(val) => {
+            let t = val.trim().to_string();
+            if t.is_empty() {
+                None
+            } else {
+                Some(t)
+            }
+        }
+        Err(_) => Some(crate::ut_data::DEFAULT_UT_DRIVE_URL.to_string()),
+    }
 }
 
 pub fn build_http_client() -> Result<Client> {
@@ -1263,6 +1279,15 @@ pub fn build_http_client() -> Result<Client> {
 }
 
 pub async fn run_harvest(client: &Client, output_dir: &Path) -> Result<HarvestSummary> {
+    let default_url = resolve_default_ut_drive_url();
+    run_harvest_with_ut_url(client, output_dir, default_url.as_deref()).await
+}
+
+pub async fn run_harvest_with_ut_url(
+    client: &Client,
+    output_dir: &Path,
+    ut_drive_url: Option<&str>,
+) -> Result<HarvestSummary> {
     fs::create_dir_all(output_dir)?;
 
     println!("1. Extraction AureHAL (Toulouse), Data ANR SAPS et Délibérations Toulouse Métropole...");
@@ -1330,12 +1355,39 @@ pub async fn run_harvest(client: &Client, output_dir: &Path) -> Result<HarvestSu
     )?;
     save_prompts_json(output_dir)?;
 
+    let mut ut_units = 0usize;
+    let mut ut_experts = 0usize;
+    if let Some(drive_url) = ut_drive_url.map(str::trim).filter(|s| !s.is_empty()) {
+        println!(
+            "4. Moissonnage complémentaire du dépôt UT ({})...",
+            drive_url
+        );
+        match crate::ut_data::run_ut_drive_import(client, drive_url, output_dir, true).await {
+            Ok(ut_sum) => {
+                ut_units = ut_sum.pdf_units;
+                ut_experts = ut_sum.active_experts;
+                println!(
+                    "   -> Dépôt UT indexé : {} unités DReV ({} fiches) + {} profils experts UT.",
+                    ut_sum.pdf_units, ut_sum.competence_docs, ut_sum.active_experts
+                );
+            }
+            Err(e) => {
+                eprintln!(
+                    "   [Attention] Moissonnage dépôt UT ({}) ignoré : {}",
+                    drive_url, e
+                );
+            }
+        }
+    }
+
     println!(
-        "Terminé : {} labos, {} chercheurs, {} projets SAPS, {} délibérations générés dans {}/ (+ albert_prompts.json).",
+        "Terminé : {} labos, {} chercheurs, {} projets SAPS, {} délibérations, {} unités DReV UT, {} experts UT générés dans {}/ (+ albert_prompts.json).",
         lab_chunks.len(),
         researcher_chunks.len(),
         saps_chunks.len(),
         territorial_chunks.len(),
+        ut_units,
+        ut_experts,
         output_dir.display()
     );
 
@@ -1344,6 +1396,8 @@ pub async fn run_harvest(client: &Client, output_dir: &Path) -> Result<HarvestSu
         researchers: researcher_chunks.len(),
         saps_projects: saps_chunks.len(),
         deliberations: territorial_chunks.len(),
+        ut_units,
+        ut_experts,
         output_dir: output_dir.display().to_string(),
     })
 }

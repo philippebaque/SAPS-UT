@@ -4,7 +4,7 @@ Plateforme d’aide à la décision **Science Avec et Pour la Société (SAPS)**
 
 - **Vue Élu / Décideur** : synthèse des consensus scientifiques locaux, leviers d’action publique et rapprochement avec les délibérations de Toulouse Métropole.
 - **Vue Médiateur SAPS** : identification des experts (IdHAL), des laboratoires (RNSR/UMR), des projets financés et repérage des *« trous dans la raquette »* (`has_anr_saps: false`).
-- **Médiateur · Vision UT** : croisement des **fiches de compétences scientifiques DReV de l’Université de Toulouse** et du vivier interne d’**experts volontaires UT** (conservés localement et exclus de Git) avec les données HAL/scanR/ANR SAPS pour proposer équipes, responsables, plateformes techniques et chercheurs UT.
+- **Médiateur · Vision UT** : croisement des **fiches de compétences scientifiques DReV de l’Université de Toulouse** et du vivier d’**experts volontaires UT** (lus dynamiquement lors du moissonnage depuis le dépôt `fichiers.numerique.gouv.fr` sans embarquer de fichiers bruts dans l’application, et exclus de Git) avec HAL/scanR/ANR SAPS pour proposer équipes, responsables, plateformes techniques et chercheurs UT.
 - **Titrage & exports directs** : génération automatique d’un titre court et représentatif via Albert API, puis sauvegarde directe en **PDF**, **ODT** (LibreOffice / Word) et **Markdown**.
 
 ---
@@ -71,11 +71,11 @@ chmod 700 instance_albert.sh
 ```bash
 export ALBERT_API_KEY="votre_jeton_bearer_proconnect"
 
-# Moissonnage -> génère output_albert/*.json (et importe data_ut/ s'il est présent)
+# Moissonnage -> génère output_albert/*.json (sources ouvertes + lecture distante du dépôt UT fichiers.numerique.gouv.fr)
 ./target/release/saps_harvester harvest
 
-# Import des données internes UT (fiches DReV PDF + Excel experts volontaires, non versionnés sur Git)
-./target/release/saps_harvester import-ut --dir data_ut
+# Optionnel : ne moissonner que le dépôt UT distant (PDF DReV + Excel experts)
+./target/release/saps_harvester import-ut --url "https://fichiers.numerique.gouv.fr/explorer/items/365b6a6c-fa9d-4448-9be4-4b6f2ccb870a"
 
 # Indexation dans Albert API
 ./target/release/saps_harvester push-albert --collection "SAPS Toulouse" --replace

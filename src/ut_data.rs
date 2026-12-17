@@ -14,6 +14,266 @@ use tokio::sync::Semaphore;
 use zip::ZipArchive;
 
 const HAL_API_URL: &str = "https://api.archives-ouvertes.fr/search/";
+pub const DEFAULT_UT_DRIVE_URL: &str =
+    "https://fichiers.numerique.gouv.fr/explorer/items/365b6a6c-fa9d-4448-9be4-4b6f2ccb870a";
+
+struct TempDirGuard(PathBuf);
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Analyse une URL LaSuite Fichiers / Drive (`fichiers.numerique.gouv.fr`) et retourne `(origin, item_id)`.
+pub fn parse_lasuite_drive_url(input: &str) -> Result<(String, String)> {
+    let trimmed = input.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err(anyhow!("URL du dépôt UT vide."));
+    }
+
+    let is_valid_id = |s: &str| {
+        s.len() >= 8
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    };
+
+    if is_valid_id(trimmed) && !trimmed.contains('/') && !trimmed.contains(':') {
+        return Ok((
+            "https://fichiers.numerique.gouv.fr".to_string(),
+            trimmed.to_string(),
+        ));
+    }
+
+    let without_query = trimmed.split(['?', '#']).next().unwrap_or(trimmed).trim_end_matches('/');
+    let scheme_idx = without_query
+        .find("://")
+        .ok_or_else(|| anyhow!("URL de dépôt UT invalide : {}", input))?;
+    let rest_after_scheme = &without_query[scheme_idx + 3..];
+    let host_end = rest_after_scheme.find('/').unwrap_or(rest_after_scheme.len());
+    let origin = without_query[..scheme_idx + 3 + host_end].to_string();
+    let path = &rest_after_scheme[host_end..];
+
+    if !origin.starts_with("https://") && !origin.starts_with("http://") {
+        return Err(anyhow!("Protocole non supporté pour le dépôt UT : {}", origin));
+    }
+
+    let segments: Vec<&str> = path
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    if let Some(pos) = segments.iter().position(|&s| s == "items") {
+        if let Some(&item_id) = segments.get(pos + 1) {
+            if is_valid_id(item_id) {
+                return Ok((origin, item_id.to_string()));
+            }
+        }
+    }
+
+    Err(anyhow!(
+        "Identifiant de dossier introuvable dans l'URL '{}' (attendu .../explorer/items/<id>).",
+        input
+    ))
+}
+
+#[derive(Debug, Clone)]
+struct DriveRemoteFile {
+    id: String,
+    filename: String,
+    download_url: String,
+}
+
+async fn collect_drive_files(
+    client: &Client,
+    origin: &str,
+    folder_id: &str,
+    depth: usize,
+    visited: &mut HashSet<String>,
+    out_files: &mut Vec<DriveRemoteFile>,
+) -> Result<()> {
+    if depth > 8 || !visited.insert(folder_id.to_string()) {
+        return Ok(());
+    }
+
+    let mut next_url: Option<String> = Some(format!(
+        "{}/api/v1.0/items/{}/children/?page_size=100",
+        origin, folder_id
+    ));
+    let mut sub_folders: Vec<String> = Vec::new();
+    let mut pages = 0usize;
+
+    while let Some(url) = next_url {
+        pages += 1;
+        if pages > 50 {
+            break;
+        }
+        let resp = client
+            .get(&url)
+            .timeout(std::time::Duration::from_secs(20))
+            .send()
+            .await
+            .with_context(|| format!("Impossible de contacter le dépôt UT ({})", url))?
+            .error_for_status()
+            .with_context(|| {
+                format!(
+                    "Accès refusé ou dossier introuvable sur le dépôt UT ({}). Vérifiez que le lien public est actif.",
+                    url
+                )
+            })?;
+
+        let json_val: Value = resp
+            .json()
+            .await
+            .context("Réponse JSON invalide depuis le dépôt fichiers.numerique.gouv.fr")?;
+
+        if let Some(results) = json_val["results"].as_array() {
+            for item in results {
+                let kind = item["type"].as_str().unwrap_or("");
+                let id = item["id"].as_str().unwrap_or("").trim();
+                if id.is_empty() {
+                    continue;
+                }
+                if kind == "folder" {
+                    sub_folders.push(id.to_string());
+                } else if kind == "file" {
+                    let fname = item["filename"]
+                        .as_str()
+                        .or_else(|| item["title"].as_str())
+                        .unwrap_or("")
+                        .trim();
+                    let lower = fname.to_ascii_lowercase();
+                    if lower.ends_with(".pdf") || lower.ends_with(".xlsx") {
+                        let dl_url = item["url_permalink"]
+                            .as_str()
+                            .filter(|s| !s.trim().is_empty())
+                            .or_else(|| item["url"].as_str().filter(|s| !s.trim().is_empty()))
+                            .map(str::to_string)
+                            .unwrap_or_else(|| format!("{}/api/v1.0/items/{}/download/", origin, id));
+                        out_files.push(DriveRemoteFile {
+                            id: id.to_string(),
+                            filename: fname.to_string(),
+                            download_url: dl_url,
+                        });
+                    }
+                }
+            }
+        }
+
+        next_url = json_val["next"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+    }
+
+    for sub_id in sub_folders {
+        Box::pin(collect_drive_files(
+            client,
+            origin,
+            &sub_id,
+            depth + 1,
+            visited,
+            out_files,
+        ))
+        .await?;
+    }
+
+    Ok(())
+}
+
+async fn download_drive_tree_to_temp(
+    client: &Client,
+    drive_url: &str,
+    temp_root: &Path,
+) -> Result<(usize, usize)> {
+    let (origin, root_id) = parse_lasuite_drive_url(drive_url)?;
+    let mut visited = HashSet::new();
+    let mut remote_files = Vec::new();
+    collect_drive_files(client, &origin, &root_id, 0, &mut visited, &mut remote_files).await?;
+
+    if remote_files.is_empty() {
+        return Err(anyhow!(
+            "Aucun fichier PDF ou Excel (.xlsx) accessible trouvé dans le dépôt {}",
+            drive_url
+        ));
+    }
+
+    fs::create_dir_all(temp_root)?;
+    let results: Vec<Result<bool>> = stream::iter(remote_files.into_iter().map(|rf| {
+        let client = client.clone();
+        let dest_dir = temp_root.to_path_buf();
+        async move {
+            let safe_name: String = rf
+                .filename
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            let short_id: String = rf.id.chars().take(8).collect();
+            let is_pdf = safe_name.to_ascii_lowercase().ends_with(".pdf");
+            let sub_dir = dest_dir.join(&short_id);
+            fs::create_dir_all(&sub_dir)?;
+            let dest_path = sub_dir.join(&safe_name);
+
+            let bytes = client
+                .get(&rf.download_url)
+                .timeout(std::time::Duration::from_secs(45))
+                .send()
+                .await
+                .with_context(|| format!("Échec téléchargement {}", rf.filename))?
+                .error_for_status()
+                .with_context(|| format!("Erreur HTTP téléchargement {}", rf.filename))?
+                .bytes()
+                .await?;
+
+            if bytes.is_empty() {
+                return Err(anyhow!("Fichier vide reçu pour {}", rf.filename));
+            }
+            fs::write(&dest_path, &bytes)?;
+            Ok(is_pdf)
+        }
+    }))
+    .buffer_unordered(4)
+    .collect()
+    .await;
+
+    let mut pdf_cnt = 0usize;
+    let mut xlsx_cnt = 0usize;
+    for res in results {
+        if res? {
+            pdf_cnt += 1;
+        } else {
+            xlsx_cnt += 1;
+        }
+    }
+
+    Ok((pdf_cnt, xlsx_cnt))
+}
+
+fn collect_files_by_ext(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) -> Result<()> {
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(dir)? {
+        let p = entry?.path();
+        if p.is_dir() {
+            collect_files_by_ext(&p, ext, out)?;
+        } else if p
+            .extension()
+            .and_then(|e| e.to_str())
+            .map_or(false, |e| e.eq_ignore_ascii_case(ext))
+        {
+            out.push(p);
+        }
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, Serialize)]
 pub struct UtImportSummary {
@@ -1545,7 +1805,38 @@ fn write_identification_reports(
     Ok((md_path, csv_path))
 }
 
-/// Recherche le dossier `data_ut` par défaut et importe les fiches DReV + Excel experts UT dans `output_dir`.
+/// Télécharge temporairement les fiches DReV (PDF) et le tableau Excel depuis un dépôt LaSuite Fichiers,
+/// génère les corpus et identifications dans `output_dir`, puis supprime automatiquement les fichiers bruts téléchargés.
+pub async fn run_ut_drive_import(
+    client: &Client,
+    drive_url: &str,
+    output_dir: &Path,
+    verify_with_hal: bool,
+) -> Result<UtImportSummary> {
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let temp_dir = std::env::temp_dir().join(format!(
+        "saps_ut_drive_{}_{}",
+        std::process::id(),
+        stamp
+    ));
+    let _guard = TempDirGuard(temp_dir.clone());
+
+    println!("1. Lecture du dépôt distant UT ({})...", drive_url);
+    let (pdf_dl, xlsx_dl) = download_drive_tree_to_temp(client, drive_url, &temp_dir).await?;
+    println!(
+        "   -> {} PDF(s) et {} classeur(s) Excel récupérés en mémoire temporaire.",
+        pdf_dl, xlsx_dl
+    );
+
+    let mut summary = run_ut_import(client, &temp_dir, output_dir, verify_with_hal).await?;
+    summary.data_dir = drive_url.to_string();
+    Ok(summary)
+}
+
+/// Importe les fiches DReV (PDF) + Excel experts UT depuis un dossier local vers `output_dir`.
 pub async fn run_ut_import(
     client: &Client,
     data_dir: &Path,
@@ -1560,20 +1851,8 @@ pub async fn run_ut_import(
     }
     fs::create_dir_all(output_dir)?;
 
-    let carto_dir = if data_dir.join("CartographieUT").is_dir() {
-        data_dir.join("CartographieUT")
-    } else {
-        data_dir.to_path_buf()
-    };
-
-    let mut pdf_paths: Vec<PathBuf> = fs::read_dir(&carto_dir)?
-        .filter_map(|e| e.ok().map(|x| x.path()))
-        .filter(|p| {
-            p.extension()
-                .and_then(|e| e.to_str())
-                .map_or(false, |e| e.eq_ignore_ascii_case("pdf"))
-        })
-        .collect();
+    let mut pdf_paths: Vec<PathBuf> = Vec::new();
+    collect_files_by_ext(data_dir, "pdf", &mut pdf_paths)?;
     pdf_paths.sort();
 
     let mut units = Vec::new();
@@ -1582,7 +1861,7 @@ pub async fn run_ut_import(
             anyhow!("Outil `pdftotext` (Poppler) requis pour extraire les fiches PDF CartographieUT.")
         })?;
         println!(
-            "1. Extraction des {} fiches de compétences scientifiques UT (DReV)...",
+            "   -> Extraction des {} fiches de compétences scientifiques UT (DReV)...",
             pdf_paths.len()
         );
         for p in &pdf_paths {
@@ -1604,14 +1883,11 @@ pub async fn run_ut_import(
         units.len()
     );
 
-    // Trouver le fichier Excel des experts UT
-    let xlsx_path = fs::read_dir(data_dir)?
-        .filter_map(|e| e.ok().map(|x| x.path()))
-        .find(|p| {
-            p.extension()
-                .and_then(|e| e.to_str())
-                .map_or(false, |e| e.eq_ignore_ascii_case("xlsx"))
-        });
+    // Trouver le fichier Excel des experts UT (y compris en sous-dossier éventuel)
+    let mut xlsx_paths: Vec<PathBuf> = Vec::new();
+    collect_files_by_ext(data_dir, "xlsx", &mut xlsx_paths)?;
+    xlsx_paths.sort();
+    let xlsx_path = xlsx_paths.into_iter().next();
 
     let mut survey_rows = Vec::new();
     let mut active_experts = 0usize;
@@ -1619,13 +1895,14 @@ pub async fn run_ut_import(
     let mut report_csv_path = output_dir.join("ut_experts_identifications.csv");
 
     if let Some(xp) = xlsx_path {
-        println!("2. Lecture du fichier Excel des experts UT : {}...", xp.display());
+        let fname = xp.file_name().and_then(|s| s.to_str()).unwrap_or("experts.xlsx");
+        println!("   -> Lecture du fichier Excel des experts UT ({})...", fname);
         survey_rows = parse_xlsx_survey(&xp)?;
         let researchers = load_harvested_researchers(output_dir);
         let all_rnsrs = load_all_ut_rnsrs(output_dir, &units);
 
         println!(
-            "3. Rapprochement des {} répondants UT avec {} chercheurs HAL et {} unités DReV{}...",
+            "   -> Rapprochement des {} répondants UT avec {} chercheurs HAL et {} unités DReV{}...",
             survey_rows.len(),
             researchers.len(),
             units.len(),
@@ -1652,7 +1929,7 @@ pub async fn run_ut_import(
         report_md_path = md_p;
         report_csv_path = csv_p;
         println!(
-            "   -> {} profils experts UT générés + rapport d'identification écrit dans {}.",
+            "   -> {} profils experts UT générés + rapport écrit dans {}.",
             active_experts,
             report_md_path.display()
         );
@@ -1685,16 +1962,56 @@ mod tests {
     }
 
     #[test]
-    fn test_parse_xlsx_real_if_present() {
-        let path = Path::new("data_ut/Themes-statuts_repondants-experts_15dec2026.xlsx");
-        if path.exists() {
-            let rows = parse_xlsx_survey(path).expect("Excel UT doit être lisible");
-            assert!(rows.len() >= 100);
-            // Ligne 12 n'a pas de colonne B dans le XML : C ne doit pas glisser dans B
-            let r12 = rows.iter().find(|r| r.row_number == 12).expect("Ligne 12 présente");
-            assert_eq!(r12.consent, "Non");
-            assert_eq!(r12.themes, "");
-            assert!(r12.statut.contains("Chercheur"));
-        }
+    fn test_parse_lasuite_drive_url() {
+        let (o1, id1) = parse_lasuite_drive_url(DEFAULT_UT_DRIVE_URL).expect("URL valide");
+        assert_eq!(o1, "https://fichiers.numerique.gouv.fr");
+        assert_eq!(id1, "365b6a6c-fa9d-4448-9be4-4b6f2ccb870a");
+
+        let (o2, id2) = parse_lasuite_drive_url(
+            "https://fichiers.numerique.gouv.fr/api/v1.0/items/365b6a6c-fa9d-4448-9be4-4b6f2ccb870a/?foo=1",
+        )
+        .expect("API URL valide");
+        assert_eq!(o2, "https://fichiers.numerique.gouv.fr");
+        assert_eq!(id2, "365b6a6c-fa9d-4448-9be4-4b6f2ccb870a");
+
+        let (o3, id3) = parse_lasuite_drive_url("365b6a6c-fa9d-4448-9be4-4b6f2ccb870a").expect("UUID");
+        assert_eq!(o3, "https://fichiers.numerique.gouv.fr");
+        assert_eq!(id3, "365b6a6c-fa9d-4448-9be4-4b6f2ccb870a");
+
+        assert!(parse_lasuite_drive_url("").is_err());
+        assert!(parse_lasuite_drive_url("https://fichiers.numerique.gouv.fr/explorer/").is_err());
+    }
+
+    #[test]
+    fn test_parse_xlsx_with_missing_col_b() {
+        use std::io::Write;
+        let tmp = std::env::temp_dir().join(format!("test_saps_ut_{}.xlsx", std::process::id()));
+        let file = fs::File::create(&tmp).unwrap();
+        let mut zip = zip::ZipWriter::new(file);
+        let opts = zip::write::SimpleFileOptions::default();
+
+        zip.start_file("xl/sharedStrings.xml", opts).unwrap();
+        zip.write_all(
+            r#"<?xml version="1.0" encoding="UTF-8"?><sst><si><t>Consentement</t></si><si><t>Themes</t></si><si><t>Statut</t></si><si><t>Oui, en tant qu'expert·e</t></si><si><t>Hydrologie &amp; sols</t></si><si><t>Chercheur·e</t></si><si><t>Non</t></si></sst>"#.as_bytes(),
+        )
+        .unwrap();
+
+        zip.start_file("xl/worksheets/sheet1.xml", opts).unwrap();
+        zip.write_all(
+            br#"<?xml version="1.0" encoding="UTF-8"?><worksheet><sheetData><row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="s"><v>1</v></c><c r="C1" t="s"><v>2</v></c></row><row r="2"><c r="A2" t="s"><v>3</v></c><c r="B2" t="s"><v>4</v></c><c r="C2" t="s"><v>5</v></c></row><row r="12"><c r="A12" t="s"><v>6</v></c><c r="C12" t="s"><v>5</v></c></row></sheetData></worksheet>"#,
+        )
+        .unwrap();
+        zip.finish().unwrap();
+
+        let rows = parse_xlsx_survey(&tmp).expect("Excel synthétique lisible");
+        let _ = fs::remove_file(&tmp);
+
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].available_for_expertise);
+        assert_eq!(rows[0].themes, "Hydrologie & sols");
+        let r12 = rows.iter().find(|r| r.row_number == 12).expect("Ligne 12 présente");
+        assert_eq!(r12.consent, "Non");
+        assert_eq!(r12.themes, "");
+        assert_eq!(r12.statut, "Chercheur·e");
     }
 }

@@ -2,9 +2,9 @@ use anyhow::{anyhow, Context, Result};
 use saps_harvester::albert::{
     ask_albert, push_to_albert, DEFAULT_COLLECTION_NAME,
 };
-use saps_harvester::harvester::{build_http_client, run_harvest};
+use saps_harvester::harvester::{build_http_client, run_harvest, run_harvest_with_ut_url};
 use saps_harvester::server::serve_web_ui;
-use saps_harvester::ut_data::run_ut_import;
+use saps_harvester::ut_data::{run_ut_drive_import, DEFAULT_UT_DRIVE_URL};
 use std::env;
 use std::path::Path;
 
@@ -13,17 +13,21 @@ fn print_usage() {
         r#"saps_harvester — Moissonneur SAPS Université de Toulouse / COMUE & client Albert API
 
 USAGE:
-  saps_harvester [harvest]
-      Moissonne AureHAL, HAL, Data ANR SAPS, scanR (#dataESR) et Toulouse Métropole
-      puis génère les fichiers JSON dans output_albert/ (et importe data_ut/ s'il existe).
-
-  saps_harvester import-ut [--dir <DIR>] [--no-hal]
-      Parse les fiches de compétences scientifiques DReV UT (PDF) et le fichier Excel
-      d'experts volontaires UT dans <DIR> (défaut: data_ut), produit les corpus
-      output_albert/albert_ut_*.json et génère le rapport de pré-identification
-      output_albert/ut_experts_identifications (.md, .csv, .json).
+  saps_harvester [harvest] [--ut-url <URL>] [--no-ut]
+      Moissonne AureHAL, HAL, Data ANR SAPS, scanR (#dataESR), Toulouse Métropole
+      et le dépôt UT (fichiers.numerique.gouv.fr) sans conserver de fichiers bruts localement,
+      puis génère les fiches JSON dans output_albert/.
       Options :
-        --dir <DIR>   Dossier contenant CartographieUT/*.pdf et *.xlsx (défaut: data_ut)
+        --ut-url <URL>  URL LaSuite Fichiers UT (défaut: dépôt UT configuré / UT_DRIVE_URL)
+        --no-ut         Ignore le dépôt UT (sources ouvertes uniquement)
+
+  saps_harvester import-ut [--url <URL>] [--no-hal]
+      Récupère uniquement les fiches de compétences DReV UT (PDF) et le classeur Excel
+      d'experts UT depuis <URL> (défaut: dépôt fichiers.numerique.gouv.fr), génère
+      output_albert/albert_ut_*.json et output_albert/ut_experts_identifications (.md, .csv, .json),
+      puis supprime les fichiers bruts temporaires.
+      Options :
+        --url <URL>   URL LaSuite Fichiers UT (défaut: dépôt UT fichiers.numerique.gouv.fr)
         --no-hal      Désactive la vérification complémentaire en ligne sur HAL (2022-2026)
 
   saps_harvester push-albert [--collection <NOM>] [--replace]
@@ -39,9 +43,10 @@ USAGE:
       Démarre une interface Web HTML locale (défaut: http://127.0.0.1:8080)
       pour poser des questions et afficher les réponses mises en forme.
 
-VARIABLES D'ENVIRONNEMENT (pour push-albert / ask / serve):
+VARIABLES D'ENVIRONNEMENT :
   ALBERT_API_KEY    Jeton Bearer obtenu sur https://ia.numerique.gouv.fr (ProConnect)
-  ALBERT_BASE_URL   URL de base (défaut: https://albert.api.etalab.gouv.fr/v1)"#
+  ALBERT_BASE_URL   URL de base (défaut: https://albert.api.etalab.gouv.fr/v1)
+  UT_DRIVE_URL      URL du dossier fichiers.numerique.gouv.fr UT (vide = désactivé)"#
     );
 }
 
@@ -58,30 +63,52 @@ async fn main() -> Result<()> {
             Ok(())
         }
         "harvest" => {
-            run_harvest(&client, output_dir).await?;
-            let data_ut = Path::new("data_ut");
-            if data_ut.is_dir() {
-                println!("\nDossier interne data_ut/ détecté -> import des fiches UT & experts...");
-                let summary = run_ut_import(&client, data_ut, output_dir, true).await?;
-                println!(
-                    "  -> {} unités DReV ({} fiches) + {} experts volontaires UT indexés.",
-                    summary.pdf_units, summary.competence_docs, summary.active_experts
-                );
-                println!("  -> Rapport d'identification : {}", summary.report_md_path);
+            if args.len() <= 1 {
+                run_harvest(&client, output_dir).await?;
+            } else {
+                let mut ut_url_opt: Option<String> = None;
+                let mut no_ut = false;
+                let mut i = 1usize;
+                while i < args.len() {
+                    match args[i].as_str() {
+                        "--ut-url" => {
+                            i += 1;
+                            ut_url_opt = Some(
+                                args.get(i)
+                                    .ok_or_else(|| anyhow!("Valeur manquante après --ut-url"))?
+                                    .clone(),
+                            );
+                        }
+                        "--no-ut" => no_ut = true,
+                        other => return Err(anyhow!("Option inconnue: {}", other)),
+                    }
+                    i += 1;
+                }
+                if no_ut {
+                    run_harvest_with_ut_url(&client, output_dir, None).await?;
+                } else if let Some(u) = ut_url_opt {
+                    run_harvest_with_ut_url(&client, output_dir, Some(&u)).await?;
+                } else {
+                    run_harvest(&client, output_dir).await?;
+                }
             }
             Ok(())
         }
         "import-ut" => {
-            let mut dir = "data_ut".to_string();
+            let mut url = env::var("UT_DRIVE_URL")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| DEFAULT_UT_DRIVE_URL.to_string());
             let mut verify_hal = true;
             let mut i = 1usize;
             while i < args.len() {
                 match args[i].as_str() {
-                    "--dir" => {
+                    "--url" => {
                         i += 1;
-                        dir = args
+                        url = args
                             .get(i)
-                            .ok_or_else(|| anyhow!("Valeur manquante après --dir"))?
+                            .ok_or_else(|| anyhow!("Valeur manquante après --url"))?
                             .clone();
                     }
                     "--no-hal" => verify_hal = false,
@@ -89,7 +116,7 @@ async fn main() -> Result<()> {
                 }
                 i += 1;
             }
-            let summary = run_ut_import(&client, Path::new(&dir), output_dir, verify_hal).await?;
+            let summary = run_ut_drive_import(&client, &url, output_dir, verify_hal).await?;
             println!("Import UT terminé depuis '{}' :", summary.data_dir);
             println!(
                 "  - Unités DReV (PDF)     : {} ({} documents indexables)",

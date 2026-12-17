@@ -7,7 +7,7 @@ use tokio::process::Command;
 use tokio::time::timeout;
 
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const APP_DATE: &str = "16 décembre 2026";
+pub const APP_DATE: &str = "17 décembre 2026";
 pub const APP_YEAR: &str = "2026";
 pub const APP_AUTHOR: &str = "Philippe BAQUÉ";
 pub const APP_EMAIL: &str = "philippe@baque.fr";
