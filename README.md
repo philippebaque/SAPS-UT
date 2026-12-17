@@ -43,7 +43,19 @@ Les installateurs précompilés sont publiés dans la rubrique **Releases** du d
 2. **HAL** (`api.archives-ouvertes.fr/search/`) : publications 2022–2026 (`labStructRnsrIdExt_s`, `labStructId_i`) et chercheurs affiliés (`structHasAuthIdHal_fs`, `authFullNameIdHal_fs`).
 3. **Data ANR SAPS** (`data.anr.fr`, jeux `saps-projets` + `saps-partenaires`) : projets SAPS nationaux et toulousains rapprochés des laboratoires.
 4. **scanR / #dataESR** (`data.enseignementsup-recherche.gouv.fr`, `export-des-financements-exposes-dans-scanr`) : financements récents ANR et Horizon Europe par RNSR.
-5. **Open Data Toulouse Métropole** (`data.toulouse-metropole.fr`) : délibérations 2023–2026 sur les compétences sociétales, environnementales et territoriales.
+5. **Open Data Toulouse Métropole** (`data.toulouse-metropole.fr`) : délibérations 2023–2026 sur les compétences sociétales, environnementales et territoriales *(exclues par défaut en mode 100 % scientifique et activées uniquement sur clic sur « Recherche étendue »)*.
+
+---
+
+## Fiabilité des réponses & précautions anti-hallucination
+
+Afin de solidifier les synthèses d'aide à la décision et réduire au minimum les risques d'hallucination :
+
+1. **Socle 100 % scientifique par défaut :** l'interrogation standard (`100 % scientifique`) écarte automatiquement les délibérations territoriales de Toulouse Métropole afin d'éviter toute confusion entre actes politiques locaux et production scientifique. L'élargissement reste explicite via **Recherche étendue (+ Toulouse Métropole)** (bandeau d'avertissement et suffixe `-etendu` sur les exports).
+2. **Recherche hybride + réordonnancement (`openweight-rerank`) :** sélection et reclassement des 10 extraits les plus pertinents (HAL, AureHAL, ANR SAPS, scanR, et en mode Vision UT les fiches DReV et experts UT issus du dépôt distant).
+3. **Génération strictement ancrée (`openweight-large`, température `0,05`) :** consignes système interdisant l'invention de chercheurs, codes RNSR, IdHAL, identifiants `UT-EXP-xxx`, budgets ou délibérations absents du contexte récupéré.
+4. **Seconde passe d'audit indépendant (`openweight-medium`, température `0,0`) :** relecture systématique de la réponse face aux 10 extraits sources retenus pour corriger ou supprimer toute affirmation non étayée avant restitution.
+5. **Garde-fous déterministes & traçabilité :** détection automatique côté Rust des fiches DReV marquées *« Non validée par l'unité »* / provisoires avec ajout d'une réserve méthodologique, vérification de frontière sur les délibérations en mode étendu, affichage complet des sources vérifiées dans l'interface et insertion d'un encadré de fiabilité dans tous les exports (`.pdf`, `.odt`, `.md`).
 
 ---
 

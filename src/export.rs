@@ -10,6 +10,16 @@ use zip::{CompressionMethod, ZipWriter};
 
 const EXPORT_ORG_FOOTER: &str = "SAPS Université de Toulouse";
 const UT_LOGO_PNG: &[u8] = include_bytes!("../ui/ut-logo.png");
+const RELIABILITY_PRECAUTION_TITLE: &str =
+    "Fiabilité et précautions anti-hallucination";
+
+fn reliability_precaution_text(extended: bool) -> &'static str {
+    if extended {
+        "Cette synthèse a été générée en Recherche étendue (socle scientifique complété par les délibérations administratives de Toulouse Métropole). Sa rédaction est contrainte par une température faible (0,05), une seconde passe d'audit indépendant (openweight-medium à température 0,0) qui confronte chaque affirmation aux extraits retenus, ainsi que des garde-fous déterministes signalant les fiches DReV non validées et distinguant les actes locaux des travaux scientifiques. Toutes les sources exploitées sont tracées ci-après."
+    } else {
+        "Cette synthèse s'appuie par défaut sur un socle 100 % scientifique (AureHAL, HAL, ANR SAPS, scanR, et données UT en mode Vision UT), sans délibérations territoriales. Sa rédaction est contrainte par une température faible (0,05), une seconde passe d'audit indépendant (openweight-medium à température 0,0) qui confronte chaque affirmation aux extraits retenus, ainsi que des garde-fous déterministes signalant automatiquement les fiches DReV provisoires ou non validées. Toutes les sources exploitées sont tracées ci-après."
+    }
+}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ExportPayload {
@@ -709,6 +719,12 @@ pub fn export_markdown(payload: &ExportPayload) -> Vec<u8> {
     out.push_str(payload.answer.trim());
     out.push_str("\n\n");
 
+    out.push_str(&format!(
+        "---\n\n> **{} :** {}\n\n",
+        RELIABILITY_PRECAUTION_TITLE,
+        reliability_precaution_text(payload.extended)
+    ));
+
     if !payload.sources.is_empty() {
         out.push_str("---\n\n## Sources vérifiées utilisées par Albert\n\n");
         for (idx, src) in payload.sources.iter().enumerate() {
@@ -868,6 +884,10 @@ pub fn export_odt(payload: &ExportPayload) -> Result<Vec<u8>> {
       <style:paragraph-properties fo:margin-top="0.1cm" fo:margin-bottom="0.28cm" fo:padding="0.22cm" fo:background-color="#fff7ed" fo:border="0.75pt solid #f59e0b" fo:border-left="3pt solid #d97706"/>
       <style:text-properties fo:font-size="9.5pt" fo:font-weight="bold" fo:color="#92400e"/>
     </style:style>
+    <style:style style:name="ReliabilityBox" style:family="paragraph">
+      <style:paragraph-properties fo:margin-top="0.32cm" fo:margin-bottom="0.25cm" fo:padding="0.22cm" fo:background-color="#f0fdf4" fo:border="0.6pt solid #86efac" fo:border-left="3pt solid #166534"/>
+      <style:text-properties fo:font-size="9pt" fo:color="#1e293b"/>
+    </style:style>
     <style:style style:name="SourceCard" style:family="paragraph">
       <style:paragraph-properties fo:margin-bottom="0.18cm" fo:padding="0.18cm" fo:background-color="#f8fafc" fo:border="0.5pt solid #dce3ec"/>
       <style:text-properties fo:font-size="9pt" fo:color="#334155"/>
@@ -994,6 +1014,12 @@ pub fn export_odt(payload: &ExportPayload) -> Result<Vec<u8>> {
             }
         }
     }
+
+    body_xml.push_str(&format!(
+        "<text:p text:style-name=\"ReliabilityBox\"><text:span text:style-name=\"Bold\">{} :</text:span> {}</text:p>\n",
+        xml_escape(RELIABILITY_PRECAUTION_TITLE),
+        xml_escape(reliability_precaution_text(payload.extended))
+    ));
 
     if !payload.sources.is_empty() {
         body_xml.push_str("<text:h text:style-name=\"Heading2\" text:outline-level=\"2\">Sources vérifiées utilisées par Albert</text:h>\n");
@@ -1698,6 +1724,49 @@ pub fn export_pdf(payload: &ExportPayload) -> Result<Vec<u8>> {
         }
     }
 
+    // Précautions méthodologiques et fiabilité anti-hallucination
+    {
+        let rel_lines = wrap_text(
+            reliability_precaution_text(payload.extended),
+            CONTENT_W - 22.0,
+            8.8,
+        );
+        let rel_h = 14.0 + 13.5 + (rel_lines.len() as f32 * 11.8);
+        pdf.y -= 4.0;
+        pdf.ensure_space(rel_h + 8.0);
+        pdf.draw_rect(
+            MARGIN_X,
+            pdf.y - rel_h + 10.0,
+            CONTENT_W,
+            rel_h,
+            (0.941, 0.992, 0.957),
+            Some((0.525, 0.937, 0.675)),
+        );
+        pdf.draw_rect(
+            MARGIN_X,
+            pdf.y - rel_h + 10.0,
+            3.0,
+            rel_h,
+            (0.086, 0.396, 0.204),
+            None,
+        );
+        pdf.y -= 4.0;
+        pdf.draw_text(
+            MARGIN_X + 10.0,
+            pdf.y,
+            "F2",
+            9.4,
+            (0.086, 0.396, 0.204),
+            RELIABILITY_PRECAUTION_TITLE,
+        );
+        pdf.y -= 13.5;
+        for rl in rel_lines {
+            pdf.draw_text(MARGIN_X + 10.0, pdf.y, "F1", 8.8, (0.118, 0.161, 0.231), &rl);
+            pdf.y -= 11.8;
+        }
+        pdf.y -= 12.0;
+    }
+
     // Sources vérifiées
     if !payload.sources.is_empty() {
         pdf.y -= 6.0;
@@ -1860,6 +1929,8 @@ mod tests {
         assert!(md.contains("Synthèse d'aide à la décision"));
         assert!(md.contains("Quels laboratoires travaillent sur l'IA à l'UT ?"));
         assert!(md.contains("IRIT (UMR 5505)"));
+        assert!(md.contains("Fiabilité et précautions anti-hallucination"));
+        assert!(md.contains("openweight-medium"));
         assert!(md.contains("SAPS Université de Toulouse"));
         assert!(!md.contains("Philippe BAQUÉ"));
         assert!(!md.contains("baque.fr"));
@@ -1889,6 +1960,8 @@ mod tests {
         assert!(content.contains("SAPS Université de Toulouse"));
         assert!(!content.contains("Philippe BAQUÉ"));
         assert!(content.contains("IRIT (UMR 5505)"));
+        assert!(content.contains("Fiabilité et précautions anti-hallucination"));
+        assert!(content.contains("openweight-medium"));
         assert!(content.contains("table:table"));
         assert!(archive.by_name("Pictures/ut-logo.png").is_ok());
         assert!(archive.by_name("mimetype").is_ok());
@@ -1908,6 +1981,8 @@ mod tests {
         assert!(pdf_str.contains("WinAnsiEncoding"));
         assert!(pdf_str.contains("\\311valuation \\351cologique \\340 l'UT"));
         assert!(pdf_str.contains("Synth\\350se d'aide \\340 la d\\351cision"));
+        assert!(pdf_str.contains("Fiabilit\\351 et pr\\351cautions anti-hallucination"));
+        assert!(pdf_str.contains("openweight-medium"));
         assert!(pdf_str.contains("SAPS Universit\\351 de Toulouse"));
         assert!(!pdf_str.contains("Philippe"));
         assert!(pdf_str.contains("\\340")); // 'à' in WinAnsi octal
