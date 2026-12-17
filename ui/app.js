@@ -48,7 +48,7 @@ function roleShortTag(role) {
 }
 
 let currentRole = "mediateur";
-let currentAppVersion = "1.6.1";
+let currentAppVersion = "1.6.2";
 let lastRawMarkdown = "";
 let lastRagResult = null;
 let pendingDownloadUrl = "";
@@ -509,7 +509,7 @@ async function runQuery(extended = false) {
     askBtn.disabled = false;
     if (askExtendedBtn) askExtendedBtn.disabled = false;
     spinner.style.display = "none";
-    askBtnLabel.textContent = "Interroger Albert (100 % scientifique)";
+    askBtnLabel.textContent = "100 % scientifique";
     if (spinnerExtended) spinnerExtended.style.display = "none";
     if (askExtBtnLabel) askExtBtnLabel.textContent = "Recherche étendue (+ Toulouse Métropole)";
   }
