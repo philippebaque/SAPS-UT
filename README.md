@@ -24,6 +24,14 @@ Afin de solidifier les synthèses d’aide à la décision et de réduire au min
 
 > **Transparence pour les décideurs :** chaque synthèse générée et chaque document exporté inclut explicitement la liste complète des extraits vérifiés ayant servi à la rédaction ainsi que le rappel de ces précautions méthodologiques.
 
+### Comment interpréter les badges de contrôle affichés dans l’application
+
+| Badge affiché | Signification et conduite à tenir |
+| :--- | :--- |
+| **`✓ Audit passe 2 vérifié`** *(vert)* | Les deux passes IA (`openweight-large` à `0,05` puis relecture `openweight-medium` à `0,0`) ainsi que les contrôles algorithmiques se sont exécutés intégralement. |
+| **`⚠ Repli contrôle algorithmique`** *(jaune)* | La réponse a bien été rédigée par le modèle principal (`openweight-large`, température `0,05`) sur les extraits `rerank`, mais la seconde passe de relecture (`openweight-medium`) a expiré (> 60 s sur un très long contexte) ou renvoyé une réponse insuffisante. **Ce n’est pas une erreur bloquante :** les contrôles algorithmiques déterministes (`RNSR`, `UMR`, `UT-EXP`, `DEL`, montants et réserves DReV) restent pleinement appliqués ; le badge vous informe simplement par transparence d’utiliser les puces **`[Source N]`** pour un contrôle visuel direct. |
+| **`⚠ Abstention préventive`** *(jaune)* | Aucun extrait n’atteint le seuil minimal de pertinence (`1,5 %` sur `openweight-rerank`). L’application préfère ne pas répondre plutôt que d’extrapoler ; reformulez avec des termes scientifiques toulousains ou activez **Recherche étendue**. |
+
 ---
 
 ## Télécharger l’application Desktop (macOS, Windows, Linux)

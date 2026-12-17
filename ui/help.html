@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Aide — SAPS-UT v1.7.0 (Université de Toulouse)</title>
+  <title>Aide — SAPS-UT v1.7.1 (Université de Toulouse)</title>
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -13,7 +13,7 @@
       <div class="header-left">
         <img src="favicon.svg" alt="SAPS-UT" class="brand-logo">
         <div class="brand">
-          <h1>Aide · SAPS-UT <span class="ver-badge">v1.7.0</span></h1>
+          <h1>Aide · SAPS-UT <span class="ver-badge">v1.7.1</span></h1>
           <p>Objectifs, mode d'emploi et gestion de votre clé Albert API</p>
         </div>
       </div>
@@ -98,6 +98,29 @@
             <li><strong>Seconde passe d'audit indépendante (<code>openweight-medium</code>, température <code>0,0</code>) :</strong> le statut réel de l'audit est affiché sur chaque réponse et dans les exports (<code>Audit passe 2 vérifié</code> ou signalement explicite en cas de repli).</li>
             <li><strong>Contrôle algorithmique &amp; traçabilité complète :</strong> vérification automatique par expressions régulières des codes <code>RNSR</code>, <code>UMR</code>, <code>UT-EXP-xxx</code>, <code>DEL-...</code> et montants chiffrés face aux extraits retenus, détection des fiches DReV <em>« Non validée par l'unité »</em>, horodatage du corpus et reprise de ces garanties dans tous les exports (PDF, ODT, Markdown).</li>
           </ol>
+          <p style="margin-top:10px;"><strong>Comment interpréter les badges de contrôle affichés sur une synthèse :</strong></p>
+          <table class="help-modes-table" style="margin-top:6px;">
+            <thead>
+              <tr>
+                <th>Badge affiché</th>
+                <th>Signification &amp; niveau de garantie</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>✓ Audit passe 2 vérifié</strong> (vert)</td>
+                <td>Le pipeline complet s'est exécuté avec succès : génération ancrée (<code>openweight-large</code> à <code>0,05</code>), seconde passe de relecture factuelle (<code>openweight-medium</code> à <code>0,0</code>) et contrôles algorithmiques déterministes sans anomalie bloquante.</td>
+              </tr>
+              <tr>
+                <td><strong>⚠ Repli contrôle algorithmique</strong> (jaune)</td>
+                <td>La synthèse principale (<code>openweight-large</code> à <code>0,05</code> sur les extraits <code>rerank</code>) est bien exploitable, mais la relecture par le second modèle (<code>openweight-medium</code>) n'a pas abouti dans le délai imparti (60 s sur très long contexte) ou a retourné un résultat trop court. <strong>Les garde-fous algorithmiques restent pleinement actifs</strong> (contrôle regex des codes <code>RNSR</code>, <code>UMR</code>, <code>UT-EXP</code>, <code>DEL</code>, montants et réserves DReV) ; le badge jaune vous invite simplement par transparence à vérifier un point précis via les puces cliquables <code>[Source N]</code>.</td>
+              </tr>
+              <tr>
+                <td><strong>⚠ Abstention préventive</strong> (jaune)</td>
+                <td>Aucun extrait du corpus n'atteint le seuil minimal de pertinence (<code>1,5 %</code>). Par prudence, l'application refuse de rédiger une synthèse afin d'éviter toute invention ; reformulez ou activez <em>Recherche étendue</em> si la question est territoriale.</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
         <div class="help-block">
           <h3>Récupérer et protéger votre clé API Albert</h3>
@@ -116,7 +139,7 @@
       </div>
       <div class="about-bar">
         <span><strong>Auteur :</strong> Philippe BAQUÉ (<a href="mailto:philippe@baque.fr">philippe@baque.fr</a>)</span>
-        <span><strong>Version :</strong> 1.7.0 (17 décembre 2026)</span>
+        <span><strong>Version :</strong> 1.7.1 (17 décembre 2026)</span>
         <span><strong>Copyright :</strong> © 2026 Philippe BAQUÉ</span>
       </div>
     </section>
