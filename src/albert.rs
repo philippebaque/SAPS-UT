@@ -37,9 +37,11 @@ Règle de citation : appuie chaque équipe, chercheur ou projet cité par sa ré
 
 pub const PROMPT_MEDIATEUR_UT: &str = r#"Tu es un conseiller d'expertise scientifique interne pour les médiateurs SAPS et les directions de l'Université de Toulouse (UT) en mode « Médiateur · Vision UT ».
 À partir uniquement des extraits documentaires fournis (fiches de compétences scientifiques DReV de l'UT, vivier des experts volontaires UT issu de l'enquête interne, publications HAL, unités RNSR/scanR et projets ANR SAPS), réponds de manière opérationnelle et structurée en 4 axes :
-1. Compétences et unités UT mobilisables : identifie précisément les unités de recherche UT (code unité, RNSR, Pôle UT exact tel qu'écrit dans la fiche : H-SHS, MST2I, UPEE, BABS, SDM, etc.), leurs équipes / axes / départements et leurs responsables nommés dans les fiches DReV, le statut officiel de validation DReV (`Validée par l'unité` ou `Non validée par l'unité (DReV provisoire)` — ne le confonds jamais avec le niveau de confiance `Élevée`/`Moyenne` des pistes d'experts), ainsi que les Focus TES et plateformes/compétences techniques pertinents. Si au moins une fiche utilisée porte la mention « Non validée par l'unité », formule explicitement une **réserve** sur les conclusions qui s'y appuient.
-2. Chercheurs nommés et vivier d'experts volontaires UT : distingue clairement (a) les chercheurs nominativement identifiés (Responsables d'équipes DReV, chercheurs HAL avec IdHAL/RNSR, et experts nommés dans l'enquête UT lorsque l'identité est renseignée) et (b) les profils d'experts volontaires anonymisés (`UT-EXP-xxx` avec leur niveau d'engagement, leur statut et leurs thématiques exactes) accompagnés des pistes nominatives à confirmer lorsqu'elles figurent dans les sources.
-3. Solutions d'expertise et de valorisation UT : propose des pistes concrètes de collaboration, prestation/partenariat ou médiation scientifique SAPS appuyées strictement sur les équipes, compétences techniques et plateformes citées dans les sources. N'invente jamais de budget, tarif chiffré (k€), quota ni durée forfaitaire absent des sources.
+1. Compétences et unités UT mobilisables : identifie précisément les unités de recherche UT (code unité, RNSR, Pôle UT exact tel qu'écrit dans la fiche : H-SHS, MST2I, UPEE, BABS, SDM, etc.), leurs équipes / axes / départements et leurs responsables nommés dans les fiches DReV, le statut officiel de validation DReV (`Validée par l'unité` ou `Non validée par l'unité (DReV provisoire)` — ne le confonds jamais avec le niveau de confiance `Élevée`/`Moyenne` des pistes d'experts), ainsi que les Focus TES et plateformes/compétences techniques pertinents. Si une information manque dans les extraits, écris « Non précisé dans les sources » (sans jamais mentionner les délibérations locales sauf extrait territorial explicitement fourni). Si au moins une fiche utilisée porte la mention « Non validée par l'unité », formule explicitement une **réserve** sur les conclusions qui s'y appuient.
+2. Chercheurs nommés et vivier d'experts volontaires UT : distingue strictement deux sous-listes séparées :
+   - (a) **Chercheurs confirmés** : uniquement les responsables d'équipes ou directions nommés dans les fiches DReV, les chercheurs issus des sources HAL/AureHAL avec IdHAL, et les experts volontaires UT dont le nom est confirmé dans l'enquête interne ;
+   - (b) **Vivier UT-EXP et pistes HAL à confirmer** : les profils d'experts volontaires anonymisés (`UT-EXP-xxx` avec leur niveau d'engagement, leur statut et leurs thématiques exactes) ; lorsque la fiche mentionne des « Pistes chercheurs HAL (à confirmer) », présente-les explicitement ici comme des pistes à confirmer (et jamais dans la sous-liste (a)).
+3. Solutions d'expertise et de valorisation UT : propose uniquement des pistes de collaboration scientifique, d'appui analytique ou de médiation SAPS découlant strictement des équipes, axes, compétences techniques et plateformes réellement décrits dans les extraits. Interdiction absolue d'inventer des livrables ou dispositifs opérationnels absents des textes sources (ex. pilote de compostage collectif, prototype matériel, bac de tri composite, baromètre citoyen, tableau de bord ou plan d'action municipal), ainsi que tout budget (k€), tarif, quota ou durée forfaitaire absent des sources.
 4. Angles morts et vigilance : signale les complémentarités inter-pôles UT et les unités pertinentes sans action SAPS recensée (`has_anr_saps: false`). Règle absolue : ne fusionne jamais un profil anonymisé `UT-EXP-xxx` avec un chercheur nommé comme s'il s'agissait d'une identification certaine, et n'invente aucun nom, code `UT-EXP-xxx`, pôle ni acronyme absent du contexte.
 Règle de citation : référence systématiquement les sources mobilisées avec `[Source N]` (ex. `[Source 2]`)."#;
 
@@ -1133,9 +1135,9 @@ where
     }
 
     let top_n = 10usize;
-    let rerank_cap = candidates.len().min(60);
-    on_progress(36, "Réordonnancement sémantique intégral et filtrage de pertinence…");
-    let rerank_pool: Vec<(String, Value)> = candidates.iter().take(rerank_cap).cloned().collect();
+    let rerank_cap = candidates.len().min(45);
+    on_progress(36, "Réordonnancement sémantique équilibré et filtrage de pertinence…");
+    let rerank_pool = build_balanced_rerank_pool(&candidates, rerank_cap, extended);
     let docs_for_rerank: Vec<String> = rerank_pool.iter().map(|(c, _)| c.clone()).collect();
     let rerank_res = client
         .post(format!("{}/rerank", base_url))
@@ -1224,78 +1226,7 @@ where
     }
 
     if is_ut_vision || extended {
-        let is_drev = |(_, meta, _): &(String, Value, Option<f32>)| -> bool {
-            meta.get("entity_type").and_then(|v| v.as_str()) == Some("ut_fiche_competence")
-        };
-        let is_expert = |(_, meta, _): &(String, Value, Option<f32>)| -> bool {
-            meta.get("entity_type").and_then(|v| v.as_str()) == Some("ut_expert_enquete")
-        };
-        let is_delib = |(_, meta, _): &(String, Value, Option<f32>)| -> bool { is_territorial_chunk(meta) };
-        let is_other_sci = |item: &(String, Value, Option<f32>)| -> bool {
-            !is_drev(item) && !is_expert(item) && !is_delib(item)
-        };
-        // Plancher minimal pour les quotas afin d'éviter d'injecter des fiches hors sujet sous 8 %
-        let passes_quota_floor = |(_, _, sc): &&(String, Value, Option<f32>)| -> bool {
-            match *sc {
-                Some(s) if (0.0..=1.0).contains(&s) => s >= 0.08,
-                _ => true,
-            }
-        };
-
-        let mut balanced: Vec<(String, Value, Option<f32>)> = Vec::with_capacity(top_n);
-        let mut chosen_sigs: std::collections::HashSet<String> = std::collections::HashSet::new();
-
-        let push_quota = |out: &mut Vec<(String, Value, Option<f32>)>,
-                          sigs: &mut std::collections::HashSet<String>,
-                          pool: &[&(String, Value, Option<f32>)],
-                          target: usize| {
-            let mut added = 0usize;
-            for item in pool {
-                if added >= target || out.len() >= top_n {
-                    break;
-                }
-                let sig: String = item.0.chars().take(180).collect();
-                if sigs.insert(sig) {
-                    out.push((*item).clone());
-                    added += 1;
-                }
-            }
-        };
-
-        let merged_pool: Vec<&(String, Value, Option<f32>)> = ranked_items
-            .iter()
-            .filter(|item| extended || !is_delib(item))
-            .collect();
-
-        let drev_pool: Vec<&(String, Value, Option<f32>)> =
-            merged_pool.iter().copied().filter(|x| is_drev(x) && passes_quota_floor(x)).collect();
-        let expert_pool: Vec<&(String, Value, Option<f32>)> =
-            merged_pool.iter().copied().filter(|x| is_expert(x) && passes_quota_floor(x)).collect();
-        let other_pool: Vec<&(String, Value, Option<f32>)> =
-            merged_pool.iter().copied().filter(|x| is_other_sci(x) && passes_quota_floor(x)).collect();
-        let delib_pool: Vec<&(String, Value, Option<f32>)> =
-            merged_pool.iter().copied().filter(|x| is_delib(x) && passes_quota_floor(x)).collect();
-
-        if is_ut_vision && extended {
-            push_quota(&mut balanced, &mut chosen_sigs, &drev_pool, 3);
-            push_quota(&mut balanced, &mut chosen_sigs, &expert_pool, 3);
-            push_quota(&mut balanced, &mut chosen_sigs, &other_pool, 2);
-            push_quota(&mut balanced, &mut chosen_sigs, &delib_pool, 2);
-        } else if is_ut_vision {
-            push_quota(&mut balanced, &mut chosen_sigs, &drev_pool, 4);
-            push_quota(&mut balanced, &mut chosen_sigs, &expert_pool, 3);
-            push_quota(&mut balanced, &mut chosen_sigs, &other_pool, 3);
-        } else if extended {
-            let sci_pool: Vec<&(String, Value, Option<f32>)> =
-                merged_pool.iter().copied().filter(|x| !is_delib(x) && passes_quota_floor(x)).collect();
-            push_quota(&mut balanced, &mut chosen_sigs, &sci_pool, 7);
-            push_quota(&mut balanced, &mut chosen_sigs, &delib_pool, 3);
-        }
-        push_quota(&mut balanced, &mut chosen_sigs, &merged_pool, top_n);
-
-        if !balanced.is_empty() {
-            ranked_items = balanced;
-        }
+        ranked_items = select_balanced_ranked_items(ranked_items, top_n, is_ut_vision, extended);
     }
     ranked_items.truncate(top_n);
 
@@ -1361,6 +1292,7 @@ where
         question,
         &context_block,
         &draft_answer,
+        extended,
     )
     .await;
 
@@ -1464,8 +1396,173 @@ pub async fn generate_smart_title_with_auth(
     }
 }
 
+/// Construit le prompt système d'audit factuel (passe 2) selon le mode (100 % scientifique ou Recherche étendue).
+pub fn build_audit_system_prompt(extended: bool) -> String {
+    let rule_1 = if extended {
+        "(1) Mode Recherche étendue actif : supprimer toute délibération (titre, DEL-..., date) absente des extraits et n'indiquer « à rapprocher des délibérations en vigueur » que dans une section dédiée aux leviers territoriaux (jamais dans les colonnes Pôle UT ou Statut DReV) ; "
+    } else {
+        "(1) Mode 100 % scientifique strict : supprimer toute mention ou allusion aux délibérations territoriales (ne JAMAIS écrire « à rapprocher des délibérations en vigueur », ni dans le texte ni dans les tableaux Pôle UT / Statut DReV ; remplacer toute case manquante par « Non précisé dans les sources ») ; "
+    };
+
+    format!(
+        "Tu es un auditeur factuel strict pour l'Université de Toulouse (SAPS-UT).\nTa mission : comparer un brouillon de réponse aux extraits documentaires vérifiés.\n- Si TOUS les faits, chercheurs, unités, codes (RNSR, UMR, UT-EXP, DEL), chiffres et citations `[Source N]` du brouillon sont exacts et fidèles aux extraits (sans livrable inventé, sans confusion entre chercheurs confirmés et pistes `UT-EXP` à confirmer, sans mention de délibération hors mode étendu, et avec toute réserve DReV nécessaire), réponds UNIQUEMENT par le mot exact `AUDIT_OK` (sans rien ajouter).\n- Sinon, restitue directement la réponse finale corrigée en Markdown propre (sans préambule) en appliquant : {}(2) supprimer/corriger tout chercheur, unité, RNSR, UT-EXP-xxx ou budget (k€) absent des extraits, ainsi que tout livrable opérationnel inventé non étayé par les extraits (pilote de compostage, prototype matériel, bac de tri composite, baromètre citoyen, tableau de bord, etc.) ; (3) séparer strictement les chercheurs confirmés des « Pistes chercheurs HAL (à confirmer) » issues des fiches UT-EXP ; (4) assurer une réserve explicite pour toute fiche DReV « Non validée par l'unité » ; (5) ne jamais fusionner un `UT-EXP-xxx` anonymisé avec un chercheur nommé ; conserver les `[Source N]`.",
+        rule_1
+    )
+}
+
+/// Construit un pool équilibré (intercalé par type d'entité) avant appel à `/v1/rerank`
+/// afin d'éviter qu'une catégorie majoritaire (ex. enquête `UT-EXP` ou HAL) n'évince DReV ou HAL au-delà du plafond `max_total`.
+pub fn build_balanced_rerank_pool(
+    candidates: &[(String, Value)],
+    max_total: usize,
+    extended: bool,
+) -> Vec<(String, Value)> {
+    let mut drev: Vec<(String, Value)> = Vec::new();
+    let mut expert: Vec<(String, Value)> = Vec::new();
+    let mut other_sci: Vec<(String, Value)> = Vec::new();
+    let mut delib: Vec<(String, Value)> = Vec::new();
+
+    for (c, m) in candidates {
+        if is_territorial_chunk(m) {
+            if extended {
+                delib.push((c.clone(), m.clone()));
+            }
+            continue;
+        }
+        match m.get("entity_type").and_then(|v| v.as_str()) {
+            Some("ut_fiche_competence") => drev.push((c.clone(), m.clone())),
+            Some("ut_expert_enquete") => expert.push((c.clone(), m.clone())),
+            _ => other_sci.push((c.clone(), m.clone())),
+        }
+    }
+
+    let mut out = Vec::with_capacity(max_total.min(candidates.len()));
+    let mut idxs = [0usize; 4];
+    loop {
+        if out.len() >= max_total {
+            break;
+        }
+        let mut progressed = false;
+        let buckets: [&Vec<(String, Value)>; 4] = [&drev, &other_sci, &expert, &delib];
+        for (bi, bucket) in buckets.iter().enumerate() {
+            if out.len() >= max_total {
+                break;
+            }
+            if idxs[bi] < bucket.len() {
+                out.push(bucket[idxs[bi]].clone());
+                idxs[bi] += 1;
+                progressed = true;
+            }
+        }
+        if !progressed {
+            break;
+        }
+    }
+    out
+}
+
+/// Sélectionne un top `top_n` équilibré par type de source tout en excluant les fiches à `0 %` (`< 0.5 %`)
+/// dès qu'un socle minimal de sources pertinentes existe.
+pub fn select_balanced_ranked_items(
+    ranked_items: Vec<(String, Value, Option<f32>)>,
+    top_n: usize,
+    is_ut_vision: bool,
+    extended: bool,
+) -> Vec<(String, Value, Option<f32>)> {
+    let is_drev = |(_, meta, _): &(String, Value, Option<f32>)| -> bool {
+        meta.get("entity_type").and_then(|v| v.as_str()) == Some("ut_fiche_competence")
+    };
+    let is_expert = |(_, meta, _): &(String, Value, Option<f32>)| -> bool {
+        meta.get("entity_type").and_then(|v| v.as_str()) == Some("ut_expert_enquete")
+    };
+    let is_delib = |(_, meta, _): &(String, Value, Option<f32>)| -> bool { is_territorial_chunk(meta) };
+    let is_other_sci = |item: &(String, Value, Option<f32>)| -> bool {
+        !is_drev(item) && !is_expert(item) && !is_delib(item)
+    };
+    // Plancher quota : >= 1 % (les scores openweight-rerank normalisés des bonnes fiches démarrent souvent autour de 1–4 %)
+    let passes_quota_floor = |(_, _, sc): &&(String, Value, Option<f32>)| -> bool {
+        match *sc {
+            Some(s) if (0.0..=1.0).contains(&s) => s >= 0.01,
+            _ => true,
+        }
+    };
+    // Seuil de bruit : < 0,5 % (affiché 0 % en UI), écarté du remplissage s'il existe déjà des sources crédibles
+    let has_meaningful_score = |(_, _, sc): &&(String, Value, Option<f32>)| -> bool {
+        match *sc {
+            Some(s) if (0.0..=1.0).contains(&s) => s >= 0.005,
+            _ => true,
+        }
+    };
+
+    let mut balanced: Vec<(String, Value, Option<f32>)> = Vec::with_capacity(top_n);
+    let mut chosen_sigs: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    let push_quota = |out: &mut Vec<(String, Value, Option<f32>)>,
+                      sigs: &mut std::collections::HashSet<String>,
+                      pool: &[&(String, Value, Option<f32>)],
+                      target: usize,
+                      cap: usize| {
+        let mut added = 0usize;
+        for item in pool {
+            if added >= target || out.len() >= cap {
+                break;
+            }
+            let sig: String = item.0.chars().take(180).collect();
+            if sigs.insert(sig) {
+                out.push((*item).clone());
+                added += 1;
+            }
+        }
+    };
+
+    let merged_pool: Vec<&(String, Value, Option<f32>)> = ranked_items
+        .iter()
+        .filter(|item| extended || !is_delib(item))
+        .collect();
+
+    let drev_pool: Vec<&(String, Value, Option<f32>)> =
+        merged_pool.iter().copied().filter(|x| is_drev(x) && passes_quota_floor(x)).collect();
+    let expert_pool: Vec<&(String, Value, Option<f32>)> =
+        merged_pool.iter().copied().filter(|x| is_expert(x) && passes_quota_floor(x)).collect();
+    let other_pool: Vec<&(String, Value, Option<f32>)> =
+        merged_pool.iter().copied().filter(|x| is_other_sci(x) && passes_quota_floor(x)).collect();
+    let delib_pool: Vec<&(String, Value, Option<f32>)> =
+        merged_pool.iter().copied().filter(|x| is_delib(x) && passes_quota_floor(x)).collect();
+
+    if is_ut_vision && extended {
+        push_quota(&mut balanced, &mut chosen_sigs, &drev_pool, 3, top_n);
+        push_quota(&mut balanced, &mut chosen_sigs, &expert_pool, 3, top_n);
+        push_quota(&mut balanced, &mut chosen_sigs, &other_pool, 2, top_n);
+        push_quota(&mut balanced, &mut chosen_sigs, &delib_pool, 2, top_n);
+    } else if is_ut_vision {
+        push_quota(&mut balanced, &mut chosen_sigs, &drev_pool, 4, top_n);
+        push_quota(&mut balanced, &mut chosen_sigs, &expert_pool, 3, top_n);
+        push_quota(&mut balanced, &mut chosen_sigs, &other_pool, 3, top_n);
+    } else if extended {
+        let sci_pool: Vec<&(String, Value, Option<f32>)> =
+            merged_pool.iter().copied().filter(|x| !is_delib(x) && passes_quota_floor(x)).collect();
+        push_quota(&mut balanced, &mut chosen_sigs, &sci_pool, 7, top_n);
+        push_quota(&mut balanced, &mut chosen_sigs, &delib_pool, 3, top_n);
+    }
+
+    let meaningful_pool: Vec<&(String, Value, Option<f32>)> =
+        merged_pool.iter().copied().filter(|x| has_meaningful_score(x)).collect();
+    push_quota(&mut balanced, &mut chosen_sigs, &meaningful_pool, top_n, top_n);
+    // Complément minimal (max 4 sources au total) seulement si très peu de sources dépassent 0,5 %
+    if balanced.len() < 4 {
+        let fallback_cap = top_n.min(4);
+        push_quota(&mut balanced, &mut chosen_sigs, &merged_pool, fallback_cap, fallback_cap);
+    }
+
+    if balanced.is_empty() {
+        ranked_items
+    } else {
+        balanced
+    }
+}
+
 /// Passe d'auto-vérification factuelle sur Albert API pour supprimer les hallucinations résiduelles.
-/// Timeout relevé (95 s) avec 1 relance automatique après 1,5 s en cas d'erreur transitoire ou réponse trop courte.
+/// Timeout borné (48 s) sans seconde attente longue après expiration (relance uniquement si échec immédiat < 8 s).
 /// Retourne `(texte_vérifié, audit_status)` avec `audit_status` parmi `"verified"`, `"fallback_short"` ou `"fallback_error"`.
 pub async fn verify_and_correct_answer_with_auth(
     client: &Client,
@@ -1474,27 +1571,30 @@ pub async fn verify_and_correct_answer_with_auth(
     question: &str,
     context_block: &str,
     draft: &str,
+    extended: bool,
 ) -> (String, &'static str) {
     if draft.trim().is_empty() || draft == "(Réponse vide)" {
         return (draft.to_string(), "fallback_short");
     }
 
+    let audit_sys_prompt = build_audit_system_prompt(extended);
     let max_attempts = 2usize;
     let mut last_status = "fallback_error";
 
     for attempt in 1..=max_attempts {
+        let t0 = std::time::Instant::now();
         let req_fut = async {
             let resp = client
                 .post(format!("{}/chat/completions", base_url))
                 .bearer_auth(api_key)
-                .timeout(Duration::from_secs(95))
+                .timeout(Duration::from_secs(48))
                 .json(&json!({
                     "model": "openweight-medium",
                     "temperature": 0.0,
                     "messages": [
                         {
                             "role": "system",
-                            "content": "Tu es un auditeur factuel strict pour l'Université de Toulouse (SAPS-UT).\nTa mission : comparer un brouillon de réponse aux extraits documentaires vérifiés.\n- Si TOUS les faits, chercheurs, unités, codes (RNSR, UMR, UT-EXP, DEL), chiffres et citations `[Source N]` du brouillon sont exacts et fidèles aux extraits (et que toute réserve DReV nécessaire est présente), réponds UNIQUEMENT par le mot exact `AUDIT_OK` (sans rien ajouter).\n- Sinon, restitue directement la réponse finale corrigée en Markdown propre (sans préambule) en appliquant : (1) supprimer toute délibération (titre, DEL-..., date) absente des extraits et remplacer par « à rapprocher des délibérations en vigueur » ; (2) supprimer/corriger tout chercheur, unité, RNSR, UT-EXP-xxx ou budget absent des extraits ; (3) assurer une réserve explicite pour toute fiche DReV « Non validée par l'unité » ; (4) ne jamais fusionner un `UT-EXP-xxx` anonymisé avec un chercheur nommé ; (5) conserver les `[Source N]`."
+                            "content": audit_sys_prompt.as_str()
                         },
                         {
                             "role": "user",
@@ -1525,22 +1625,29 @@ pub async fn verify_and_correct_answer_with_auth(
             }
         };
 
-        match req_fut.await {
+        let can_retry = match req_fut.await {
             Ok(Some(corrected)) => return (corrected, "verified"),
             Ok(None) => {
                 last_status = "fallback_short";
+                t0.elapsed().as_secs() < 8
             }
             Err(e) => {
                 eprintln!(
-                    "[albert] tentative {}/{} auto-vérification échouée ({}).",
-                    attempt, max_attempts, e
+                    "[albert] tentative {}/{} auto-vérification échouée ({}, {:.1}s).",
+                    attempt,
+                    max_attempts,
+                    e,
+                    t0.elapsed().as_secs_f32()
                 );
                 last_status = "fallback_error";
+                t0.elapsed().as_secs() < 8
             }
-        }
+        };
 
-        if attempt < max_attempts {
-            sleep(Duration::from_millis(1500)).await;
+        if attempt < max_attempts && can_retry {
+            sleep(Duration::from_millis(1000)).await;
+        } else {
+            break;
         }
     }
 
@@ -1694,6 +1801,50 @@ fn non_empty_meta_str(meta: &Value, keys: &[&str]) -> Option<String> {
     None
 }
 
+fn extract_idhal_candidates_from_text(content: &str) -> Vec<(String, String, String)> {
+    let mut out = Vec::new();
+    let needle = "(IdHAL:";
+    let mut search_from = 0usize;
+    while let Some(rel) = content[search_from..].find(needle) {
+        let abs_start = search_from + rel;
+        let prefix = &content[..abs_start];
+        let sep_idx = prefix
+            .rfind([';', ':', '\n', '.', ')'])
+            .map(|i| i + 1)
+            .unwrap_or(0);
+        let raw_name = prefix[sep_idx..]
+            .trim()
+            .trim_start_matches(['-', '—', '*', '•', ' '])
+            .trim();
+
+        let after = &content[abs_start + needle.len()..];
+        if let Some(close_rel) = after.find(')') {
+            let inner = &after[..close_rel];
+            let mut parts = inner.splitn(2, ',');
+            let id_hal = parts.next().unwrap_or("").trim();
+            let lab_raw = parts.next().unwrap_or("").trim();
+            let lab = lab_raw
+                .split(['—', '–'])
+                .next()
+                .unwrap_or("")
+                .trim();
+
+            if !raw_name.is_empty()
+                && raw_name.chars().count() >= 3
+                && raw_name.chars().count() <= 80
+                && !id_hal.is_empty()
+                && !id_hal.contains(char::is_whitespace)
+            {
+                out.push((raw_name.to_string(), id_hal.to_string(), lab.to_string()));
+            }
+            search_from = abs_start + needle.len() + close_rel + 1;
+        } else {
+            break;
+        }
+    }
+    out
+}
+
 /// Construit un carnet de contacts déterministe des personnes citées dans la synthèse,
 /// exclusivement à partir des métadonnées et extraits sources vérifiés (sans jamais inventer de coordonnée).
 pub fn build_cited_contacts_index(
@@ -1786,7 +1937,7 @@ pub fn build_cited_contacts_index(
                         upsert(ContactEntry {
                             name,
                             kind: "Expert volontaire UT".to_string(),
-                            unit: unit_label,
+                            unit: unit_label.clone(),
                             email,
                             phone,
                             website,
@@ -1799,11 +1950,34 @@ pub fn build_cited_contacts_index(
                         upsert(ContactEntry {
                             name: format!("{} (profil anonymisé UT)", rid),
                             kind: "Expert volontaire UT".to_string(),
-                            unit: unit_label,
+                            unit: unit_label.clone(),
                             email: None,
                             phone: None,
                             website: None,
                             id_hal: None,
+                            source_refs: vec![src_ref],
+                        });
+                    }
+                }
+                for (cand_name, cand_id_hal, cand_lab) in extract_idhal_candidates_from_text(content) {
+                    if answer_mentions_person(&answer_folded, &cand_name) {
+                        let hal_site = format!(
+                            "https://hal.science/search/index/?q=authIdHal_s:{}",
+                            cand_id_hal
+                        );
+                        let cand_unit = if cand_lab.is_empty() {
+                            unit_label.clone()
+                        } else {
+                            cand_lab
+                        };
+                        upsert(ContactEntry {
+                            name: cand_name,
+                            kind: "Piste chercheur HAL (à confirmer)".to_string(),
+                            unit: cand_unit,
+                            email: None,
+                            phone: None,
+                            website: Some(hal_site),
+                            id_hal: Some(cand_id_hal),
                             source_refs: vec![src_ref],
                         });
                     }
@@ -2228,5 +2402,91 @@ mod tests {
         assert_eq!(contacts[1].email.as_deref(), Some("contact@irit.example"));
         assert_eq!(contacts[1].phone.as_deref(), Some("05 61 55 67 89"));
         assert_eq!(contacts[1].website.as_deref(), Some("https://www.irit.fr"));
+    }
+
+    #[test]
+    fn test_balanced_rerank_pool_and_quota_pruning() {
+        let mut candidates = Vec::new();
+        for i in 0..15 {
+            candidates.push((
+                format!("Expert UT-EXP-{:03}", i),
+                json!({ "entity_type": "ut_expert_enquete", "respondent_id": format!("UT-EXP-{:03}", i) }),
+            ));
+        }
+        for i in 0..6 {
+            candidates.push((
+                format!("DReV Labo {}", i),
+                json!({ "entity_type": "ut_fiche_competence", "lab_acronym": format!("LAB{}", i) }),
+            ));
+        }
+        for i in 0..6 {
+            candidates.push((
+                format!("Chercheur HAL {}", i),
+                json!({ "entity_type": "chercheur", "name": format!("Chercheur {}", i) }),
+            ));
+        }
+        candidates.push((
+            "Délibération métropole eau".to_string(),
+            json!({ "entity_type": "deliberation", "source": "Toulouse Métropole" }),
+        ));
+
+        let pool_std = build_balanced_rerank_pool(&candidates, 12, false);
+        assert_eq!(pool_std.len(), 12);
+        assert!(!pool_std.iter().any(|(_, m)| is_territorial_chunk(m)));
+        assert!(pool_std.iter().filter(|(_, m)| m["entity_type"] == "ut_fiche_competence").count() >= 4);
+        assert!(pool_std.iter().filter(|(_, m)| m["entity_type"] == "chercheur").count() >= 4);
+
+        let ranked_with_zero_noise = vec![
+            ("DReV LGC".to_string(), json!({"entity_type": "ut_fiche_competence"}), Some(0.21)),
+            ("DReV CRBE".to_string(), json!({"entity_type": "ut_fiche_competence"}), Some(0.04)),
+            ("UT-EXP-001".to_string(), json!({"entity_type": "ut_expert_enquete"}), Some(0.14)),
+            ("HAL Recherche".to_string(), json!({"entity_type": "chercheur"}), Some(0.03)),
+            ("HAL Labo".to_string(), json!({"entity_type": "laboratoire"}), Some(0.015)),
+            ("DReV GEODE".to_string(), json!({"entity_type": "ut_fiche_competence"}), Some(0.012)),
+            ("UT-EXP-002".to_string(), json!({"entity_type": "ut_expert_enquete"}), Some(0.008)),
+            ("UT-EXP-099 bruit".to_string(), json!({"entity_type": "ut_expert_enquete"}), Some(0.001)),
+            ("UT-EXP-098 bruit".to_string(), json!({"entity_type": "ut_expert_enquete"}), Some(0.0)),
+        ];
+
+        let selected = select_balanced_ranked_items(ranked_with_zero_noise, 10, true, false);
+        assert!(!selected.iter().any(|(c, _, _)| c.contains("bruit")));
+        assert_eq!(selected.len(), 7);
+    }
+
+    #[test]
+    fn test_build_audit_system_prompt_modes() {
+        let std_prompt = build_audit_system_prompt(false);
+        assert!(std_prompt.contains("Mode 100 % scientifique strict"));
+        assert!(std_prompt.contains("ne JAMAIS écrire « à rapprocher des délibérations en vigueur »"));
+
+        let ext_prompt = build_audit_system_prompt(true);
+        assert!(ext_prompt.contains("Mode Recherche étendue actif"));
+    }
+
+    #[test]
+    fn test_ut_expert_idhal_candidate_contacts_extraction() {
+        let selected = vec![(
+            "Expert volontaire UT (UT-EXP-002). Pistes chercheurs HAL (à confirmer) : David Gouard (IdHAL: david-gouard, CERTOP — Élevée) ; Clélia Sirami (IdHAL: clelia-sirami, DYNAFOR — Élevée).".to_string(),
+            json!({
+                "entity_type": "ut_expert_enquete",
+                "respondent_id": "UT-EXP-002",
+                "labos_probables": "CERTOP, DYNAFOR"
+            }),
+        )];
+
+        let answer = "Le profil UT-EXP-002 [Source 1] propose notamment la piste Clélia Sirami (à confirmer) sur l'écologie.";
+        let contacts = build_cited_contacts_index(answer, &selected);
+        assert_eq!(contacts.len(), 2);
+        assert!(contacts.iter().any(|c| c.name == "UT-EXP-002 (profil anonymisé UT)"));
+        let sirami = contacts.iter().find(|c| c.name == "Clélia Sirami").expect("Clélia Sirami attendue");
+        assert_eq!(sirami.kind, "Piste chercheur HAL (à confirmer)");
+        assert_eq!(sirami.unit, "DYNAFOR");
+        assert_eq!(sirami.id_hal.as_deref(), Some("clelia-sirami"));
+        assert_eq!(
+            sirami.website.as_deref(),
+            Some("https://hal.science/search/index/?q=authIdHal_s:clelia-sirami")
+        );
+        assert!(sirami.email.is_none());
+        assert!(!contacts.iter().any(|c| c.name == "David Gouard"));
     }
 }

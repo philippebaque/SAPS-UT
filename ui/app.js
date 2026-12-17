@@ -55,7 +55,7 @@ function roleShortTag(role) {
 }
 
 let currentRole = "mediateur";
-let currentAppVersion = "1.8.0";
+let currentAppVersion = "1.8.1";
 let lastRawMarkdown = "";
 let lastRagResult = null;
 let pendingDownloadUrl = "";
@@ -414,7 +414,7 @@ function openAuditExplanationModal() {
   } else {
     const reason = st === "fallback_short"
       ? "la seconde passe d'audit (<code>openweight-medium</code>) a renvoyé une réponse trop courte (&lt; 80 caractères)"
-      : "la seconde passe d'audit (<code>openweight-medium</code>) n'a pas pu aboutir à temps même après relance automatique (délai de 95 s dépassé ou erreur transitoire de l'API Albert)";
+      : "la seconde passe d'audit (<code>openweight-medium</code>) n'a pas pu aboutir à temps (délai borné à 48 s ou erreur transitoire de l'API Albert, avec repli immédiat sans double attente)";
     auditModalTitle.textContent = "⚠ Repli contrôle algorithmique";
     auditModalBody.innerHTML =
       `<p><strong>Votre réponse reste exploitable :</strong> elle a bien été rédigée par le modèle principal <code>openweight-large</code> (température <code>0,05</code>) exclusivement à partir des extraits retenus par <code>openweight-rerank</code>.</p>` +
