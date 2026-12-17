@@ -55,7 +55,7 @@ function roleShortTag(role) {
 }
 
 let currentRole = "mediateur";
-let currentAppVersion = "1.7.2";
+let currentAppVersion = "1.7.3";
 let lastRawMarkdown = "";
 let lastRagResult = null;
 let pendingDownloadUrl = "";
@@ -319,6 +319,72 @@ updateLaterBtn.addEventListener("click", () => {
   updateModal.classList.remove("open");
 });
 
+const auditModal = document.getElementById("auditModal");
+const auditModalTitle = document.getElementById("auditModalTitle");
+const auditModalBody = document.getElementById("auditModalBody");
+const auditModalCloseBtn = document.getElementById("auditModalCloseBtn");
+
+function openAuditExplanationModal() {
+  if (!auditModal || !auditModalTitle || !auditModalBody) return;
+  const st = (lastRagResult && lastRagResult.audit_status) || "verified";
+  const ungrounded = (lastRagResult && Array.isArray(lastRagResult.ungrounded_identifiers))
+    ? lastRagResult.ungrounded_identifiers
+    : [];
+
+  if (st === "verified") {
+    auditModalTitle.textContent = "✓ Audit passe 2 vérifié";
+    auditModalBody.innerHTML =
+      `<p>Cette synthèse a franchi <strong>l'ensemble des verrouillages anti-hallucination</strong> :</p>` +
+      `<ul>` +
+      `<li><strong>Socle filtré :</strong> sélection des 10 meilleurs extraits après réordonnancement (<code>openweight-rerank</code>).</li>` +
+      `<li><strong>Génération ancrée :</strong> rédaction via <code>openweight-large</code> à température <code>0,05</code>.</li>` +
+      `<li><strong>Seconde passe d'audit réussie :</strong> relecture factuelle indépendante par <code>openweight-medium</code> (température <code>0,0</code>) comparant la réponse aux extraits sources.</li>` +
+      `<li><strong>Contrôle algorithmique :</strong> vérification par expressions régulières des codes (<code>RNSR</code>, <code>UMR</code>, <code>UT-EXP</code>, <code>DEL</code>, montants) et détection des fiches DReV provisoires.</li>` +
+      `</ul>`;
+  } else if (st === "abstained") {
+    auditModalTitle.textContent = "⚠ Abstention préventive";
+    auditModalBody.innerHTML =
+      `<p>Aucune fiche du corpus n'a atteint le <strong>seuil minimal de pertinence de 1,5 %</strong> lors du réordonnancement (<code>openweight-rerank</code>).</p>` +
+      `<p>Par mesure de sécurité anti-hallucination, SAPS-UT préfère <strong>ne pas générer de synthèse</strong> plutôt que de risquer une extrapolation sur des extraits trop éloignés de la question.</p>` +
+      `<p><strong>Que faire ?</strong> Reformulez avec des termes scientifiques plus précis, ou utilisez <em>Recherche étendue (+ Toulouse Métropole)</em> si la question porte sur des politiques publiques locales.</p>`;
+  } else {
+    const reason = st === "fallback_short"
+      ? "la seconde passe d'audit (<code>openweight-medium</code>) a renvoyé une réponse trop courte (&lt; 80 caractères)"
+      : "la seconde passe d'audit (<code>openweight-medium</code>) n'a pas pu aboutir à temps même après relance automatique (délai de 95 s dépassé ou erreur transitoire de l'API Albert)";
+    auditModalTitle.textContent = "⚠ Repli contrôle algorithmique";
+    auditModalBody.innerHTML =
+      `<p><strong>Votre réponse reste exploitable :</strong> elle a bien été rédigée par le modèle principal <code>openweight-large</code> (température <code>0,05</code>) exclusivement à partir des extraits retenus par <code>openweight-rerank</code>.</p>` +
+      `<p><strong>Pourquoi ce badge jaune s'affiche-t-il ?</strong> Par souci de transparence, il vous signale que ${reason}.</p>` +
+      `<p><strong>Quelles précautions restent actives malgré tout ?</strong></p>` +
+      `<ul>` +
+      `<li>Les <strong>garde-fous algorithmiques déterministes</strong> ont bien contrôlé automatiquement la présence de fiches DReV <em>« Non validée par l'unité »</em> et vérifié par expressions régulières les identifiants sensibles (<code>RNSR</code>, <code>UMR</code>, <code>UT-EXP-xxx</code>, <code>DEL-...</code> et montants chiffrés).</li>` +
+      `<li>Vous pouvez cliquer directement sur chaque puce <strong><code>[Source N]</code></strong> dans le texte pour afficher et vérifier l'extrait source correspondant.</li>` +
+      `</ul>`;
+  }
+
+  if (ungrounded.length > 0) {
+    auditModalBody.innerHTML +=
+      `<p style="color:#9a3412;"><strong>Attention — Référence(s) à vérifier manuellement :</strong> <code>${escapeHtml(ungrounded.join(", "))}</code> n'ont pas été retrouvées littéralement dans les extraits retenus.</p>`;
+  }
+
+  auditModal.classList.add("open");
+}
+
+if (auditModalCloseBtn && auditModal) {
+  auditModalCloseBtn.addEventListener("click", () => auditModal.classList.remove("open"));
+  auditModal.addEventListener("click", (e) => {
+    if (e.target === auditModal) auditModal.classList.remove("open");
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") auditModal.classList.remove("open");
+  });
+}
+
+const resultAuditBadgeBtn = document.getElementById("resultAuditBadge");
+if (resultAuditBadgeBtn) {
+  resultAuditBadgeBtn.addEventListener("click", openAuditExplanationModal);
+}
+
 updateDownloadBtn.addEventListener("click", async () => {
   const invoke = getTauriInvoke();
   const url = pendingDownloadUrl || "https://github.com/philippebaque/saps-ut/releases";
@@ -428,16 +494,17 @@ function displayResult(data, elapsedSec) {
   if (auditBadge) {
     const st = data.audit_status || "verified";
     if (st === "verified") {
-      auditBadge.textContent = "✓ Audit passe 2 vérifié";
-      auditBadge.className = "badge audit-ok";
+      auditBadge.textContent = "✓ Audit passe 2 vérifié ⓘ";
+      auditBadge.className = "badge audit-ok badge-btn";
     } else if (st === "abstained") {
-      auditBadge.textContent = "⚠ Abstention préventive";
-      auditBadge.className = "badge audit-warn";
+      auditBadge.textContent = "⚠ Abstention préventive ⓘ";
+      auditBadge.className = "badge audit-warn badge-btn";
     } else {
-      auditBadge.textContent = "⚠ Repli contrôle algorithmique";
-      auditBadge.className = "badge audit-warn";
+      auditBadge.textContent = "⚠ Repli contrôle algorithmique ⓘ";
+      auditBadge.className = "badge audit-warn badge-btn";
     }
-    auditBadge.style.display = "inline-block";
+    auditBadge.title = "Cliquer pour afficher l'explication détaillée de ce statut";
+    auditBadge.style.display = "inline-flex";
   }
 
   const harvestBadge = document.getElementById("resultHarvestBadge");

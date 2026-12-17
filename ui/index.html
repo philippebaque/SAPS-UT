@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SAPS-UT v1.7.2 — Aide à la décision (Université de Toulouse)</title>
+  <title>SAPS-UT v1.7.3 — Aide à la décision (Université de Toulouse)</title>
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -17,7 +17,7 @@
         </div>
         <img src="favicon.svg" alt="SAPS-UT" class="brand-logo">
         <div class="brand">
-          <h1>SAPS-UT · Moteur d'aide à la décision <button type="button" class="ver-badge ver-btn" id="headerVerBadge" title="Cliquer pour vérifier les mises à jour">v1.7.2</button></h1>
+          <h1>SAPS-UT · Moteur d'aide à la décision <button type="button" class="ver-badge ver-btn" id="headerVerBadge" title="Cliquer pour vérifier les mises à jour">v1.7.3</button></h1>
           <p>Université de Toulouse / COMUE · HAL · Data ANR SAPS · scanR · Toulouse Métropole</p>
         </div>
       </div>
@@ -113,7 +113,7 @@
         <div class="result-meta">
           <span class="badge" id="resultRoleBadge">Vue Médiateur SAPS</span>
           <span class="badge scope-sci" id="resultScopeBadge">Socle 100 % scientifique</span>
-          <span class="badge audit-ok" id="resultAuditBadge" style="display:none;"></span>
+          <button type="button" class="badge audit-ok badge-btn" id="resultAuditBadge" title="Cliquer pour comprendre ce statut d'audit" style="display:none;"></button>
           <span class="badge harvest-date" id="resultHarvestBadge" style="display:none;"></span>
           <span class="badge accent" id="resultCollectionBadge"></span>
           <span id="resultTiming"></span>
@@ -152,9 +152,20 @@
     </section>
 
     <footer class="app-footer" id="appFooter">
-      SAPS-UT <strong>v1.7.2</strong> (17 décembre 2026) · © 2026 <strong>Philippe BAQUÉ</strong> — <a href="mailto:philippe@baque.fr">philippe@baque.fr</a>
+      SAPS-UT <strong>v1.7.3</strong> (17 décembre 2026) · © 2026 <strong>Philippe BAQUÉ</strong> — <a href="mailto:philippe@baque.fr">philippe@baque.fr</a>
     </footer>
   </main>
+
+  <!-- Pop-up d'explication du statut d'audit -->
+  <div class="modal-backdrop" id="auditModal" role="dialog" aria-modal="true" aria-labelledby="auditModalTitle">
+    <div class="modal-card">
+      <h2 id="auditModalTitle">Statut de vérification &amp; d'audit</h2>
+      <div id="auditModalBody" class="audit-modal-body"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn-primary" id="auditModalCloseBtn">Fermer</button>
+      </div>
+    </div>
+  </div>
 
   <!-- Pop-up de mise à jour disponible -->
   <div class="modal-backdrop" id="updateModal" role="dialog" aria-modal="true" aria-labelledby="updateTitle">
