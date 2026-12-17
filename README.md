@@ -5,7 +5,24 @@ Plateforme d’aide à la décision **Science Avec et Pour la Société (SAPS)**
 - **Vue Élu / Décideur** : synthèse des consensus scientifiques locaux, leviers d’action publique et rapprochement avec les délibérations de Toulouse Métropole.
 - **Vue Médiateur SAPS** : identification des experts (IdHAL), des laboratoires (RNSR/UMR), des projets financés et repérage des *« trous dans la raquette »* (`has_anr_saps: false`).
 - **Médiateur · Vision UT** : croisement des **fiches de compétences scientifiques DReV de l’Université de Toulouse** et du vivier d’**experts volontaires UT** (lus dynamiquement lors du moissonnage depuis le dépôt `fichiers.numerique.gouv.fr` sans embarquer de fichiers bruts dans l’application, et exclus de Git) avec HAL/scanR/ANR SAPS pour proposer équipes, responsables, plateformes techniques et chercheurs UT.
-- **Titrage & exports directs** : génération automatique d’un titre court et représentatif via Albert API, puis sauvegarde directe en **PDF**, **ODT** (LibreOffice / Word) et **Markdown**.
+- **Titrage & exports directs** : génération automatique d’un titre court et représentatif via Albert API, puis sauvegarde directe en **PDF**, **ODT** (LibreOffice / Word) et **Markdown** (avec encadré méthodologique anti-hallucination et sources vérifiées).
+- **Socle 100 % scientifique par défaut & transparence** : deux modes d’interrogation bien distincts — **100 % scientifique** (exclusion des délibérations politiques locales) et **Recherche étendue (+ Toulouse Métropole)** (avec bandeau d’avertissement et suffixe `-etendu` sur les fichiers exportés) — accompagnés d’une barre de progression en temps réel.
+
+---
+
+## Fiabilité des réponses & dispositif anti-hallucination
+
+Afin de solidifier les synthèses d’aide à la décision et de réduire au minimum les risques d’hallucination, **SAPS-UT** enchaîne **cinq verrouillages complémentaires** avant toute restitution à l’écran ou en export :
+
+| Étape | Mécanisme mis en œuvre | Ce que cela garantit |
+| :--- | :--- | :--- |
+| **1. Périmètre cloisonné** | Bouton principal **100 % scientifique** actif par défaut ; les délibérations de Toulouse Métropole ne sont incluses qu’en **Recherche étendue**. | Évite tout amalgame entre actes politiques territoriaux et production scientifique académique. |
+| **2. Double filtrage documentaire** | Recherche hybride (sémantique + mots-clés) puis réordonnancement par **`openweight-rerank`** sur les 10 meilleurs extraits. | Ne retient que les fiches les plus pertinentes (AureHAL, HAL, ANR SAPS, scanR, DReV et experts UT). |
+| **3. Rédaction strictement ancrée** | Synthèse générée via **`openweight-large`** à **température `0,05`**, avec consignes système interdisant toute extrapolation. | Empêche l’invention de chercheurs, laboratoires, codes `RNSR`, `IdHAL`, `UT-EXP-xxx`, montants ou délibérations absents des extraits. |
+| **4. Double passe d’audit automatique** | Seconde relecture indépendante par **`openweight-medium`** à **température `0,0`** comparant chaque phrase aux 10 extraits sources retenus. | Corrige ou retire automatiquement toute affirmation imprécise ou non étayée par les sources avant affichage. |
+| **5. Garde-fous déterministes & traçabilité** | Contrôles programmés côté Rust sur les métadonnées des sources retenues + affichage intégral des extraits. | Ajoute automatiquement une **réserve méthodologique** si une fiche DReV est marquée *« Non validée par l’unité »* ou provisoire, encadre les délibérations locales en mode étendu, affiche un bandeau de fiabilité sous la réponse et intègre un encart méthodologique dans chaque export **PDF / ODT / Markdown**. |
+
+> **Transparence pour les décideurs :** chaque synthèse générée et chaque document exporté inclut explicitement la liste complète des extraits vérifiés ayant servi à la rédaction ainsi que le rappel de ces précautions méthodologiques.
 
 ---
 
@@ -44,18 +61,6 @@ Les installateurs précompilés sont publiés dans la rubrique **Releases** du d
 3. **Data ANR SAPS** (`data.anr.fr`, jeux `saps-projets` + `saps-partenaires`) : projets SAPS nationaux et toulousains rapprochés des laboratoires.
 4. **scanR / #dataESR** (`data.enseignementsup-recherche.gouv.fr`, `export-des-financements-exposes-dans-scanr`) : financements récents ANR et Horizon Europe par RNSR.
 5. **Open Data Toulouse Métropole** (`data.toulouse-metropole.fr`) : délibérations 2023–2026 sur les compétences sociétales, environnementales et territoriales *(exclues par défaut en mode 100 % scientifique et activées uniquement sur clic sur « Recherche étendue »)*.
-
----
-
-## Fiabilité des réponses & précautions anti-hallucination
-
-Afin de solidifier les synthèses d'aide à la décision et réduire au minimum les risques d'hallucination :
-
-1. **Socle 100 % scientifique par défaut :** l'interrogation standard (`100 % scientifique`) écarte automatiquement les délibérations territoriales de Toulouse Métropole afin d'éviter toute confusion entre actes politiques locaux et production scientifique. L'élargissement reste explicite via **Recherche étendue (+ Toulouse Métropole)** (bandeau d'avertissement et suffixe `-etendu` sur les exports).
-2. **Recherche hybride + réordonnancement (`openweight-rerank`) :** sélection et reclassement des 10 extraits les plus pertinents (HAL, AureHAL, ANR SAPS, scanR, et en mode Vision UT les fiches DReV et experts UT issus du dépôt distant).
-3. **Génération strictement ancrée (`openweight-large`, température `0,05`) :** consignes système interdisant l'invention de chercheurs, codes RNSR, IdHAL, identifiants `UT-EXP-xxx`, budgets ou délibérations absents du contexte récupéré.
-4. **Seconde passe d'audit indépendant (`openweight-medium`, température `0,0`) :** relecture systématique de la réponse face aux 10 extraits sources retenus pour corriger ou supprimer toute affirmation non étayée avant restitution.
-5. **Garde-fous déterministes & traçabilité :** détection automatique côté Rust des fiches DReV marquées *« Non validée par l'unité »* / provisoires avec ajout d'une réserve méthodologique, vérification de frontière sur les délibérations en mode étendu, affichage complet des sources vérifiées dans l'interface et insertion d'un encadré de fiabilité dans tous les exports (`.pdf`, `.odt`, `.md`).
 
 ---
 
@@ -185,7 +190,7 @@ sudo systemctl status saps-ut
 
 #### Option A — Nginx (avec timeout étendu pour le RAG Albert)
 
-> **Important :** le pipeline RAG (`hybrid search` + `rerank` + `openweight-large` + titrage `openweight-medium`) peut durer 15 à 45 secondes ; prévoyez `proxy_read_timeout 120s;`.
+> **Important :** le pipeline RAG (`hybrid search` + `rerank` + `openweight-large` + seconde passe d’audit `openweight-medium` + garde-fous déterministes) peut durer 15 à 45 secondes ; prévoyez `proxy_read_timeout 120s;` et `proxy_buffering off;` afin d’afficher la barre de progression en temps réel (`/api/ask-stream`).
 
 ```nginx
 server {
@@ -209,6 +214,7 @@ server {
         proxy_connect_timeout 15s;
         proxy_read_timeout 120s;
         proxy_send_timeout 120s;
+        proxy_buffering off;
     }
 }
 ```
