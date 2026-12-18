@@ -55,7 +55,7 @@ function roleShortTag(role) {
 }
 
 let currentRole = "mediateur";
-let currentAppVersion = "1.8.2";
+let currentAppVersion = "1.8.3";
 let lastRawMarkdown = "";
 let lastRagResult = null;
 let pendingDownloadUrl = "";
@@ -447,6 +447,11 @@ if (auditModalCloseBtn && auditModal) {
 const resultAuditBadgeBtn = document.getElementById("resultAuditBadge");
 if (resultAuditBadgeBtn) {
   resultAuditBadgeBtn.addEventListener("click", openAuditExplanationModal);
+}
+
+const headerSourcesBar = document.getElementById("headerSourcesBar");
+if (headerSourcesBar && typeof bindSourceButtons === "function" && auditModal && auditModalTitle && auditModalBody) {
+  bindSourceButtons(headerSourcesBar, auditModal, auditModalTitle, auditModalBody);
 }
 
 updateDownloadBtn.addEventListener("click", async () => {

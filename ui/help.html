@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Aide — SAPS-UT v1.8.2 (Université de Toulouse)</title>
+  <title>Aide — SAPS-UT v1.8.3 (Université de Toulouse)</title>
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -13,7 +13,7 @@
       <div class="header-left">
         <img src="favicon.svg" alt="SAPS-UT" class="brand-logo">
         <div class="brand">
-          <h1>Aide · SAPS-UT <span class="ver-badge">v1.8.2</span></h1>
+          <h1>Aide · SAPS-UT <span class="ver-badge">v1.8.3</span></h1>
           <p>Objectifs, mode d'emploi et gestion de votre clé Albert API</p>
         </div>
       </div>
@@ -84,9 +84,64 @@
             <li>Consultez la synthèse sourcée (avec puces cliquables <code>[Source N]</code>, <strong>Carnet de contacts</strong> en fin de réponse lorsque des coordonnées vérifiées existent, évaluation qualité locale <code>👍/👎</code> et vérification des fiches retenues) puis sauvegardez le résultat en <strong>PDF</strong>, <strong>ODT</strong> (LibreOffice) ou <strong>Markdown</strong> (avec index des contacts et liens cliquables).</li>
           </ol>
         </div>
-        <div class="help-block">
-          <h3>Données croisées &amp; Architecture</h3>
-          <p>Les réponses s'appuient par défaut sur un <strong>socle 100 % scientifique</strong> (<strong>AureHAL</strong>, <strong>HAL 2022–2026</strong>, <strong>Data ANR SAPS</strong>, <strong>scanR (#dataESR)</strong>) complété en mode <strong>Vision UT</strong> par les fiches de compétences scientifiques DReV et le vivier d'experts volontaires lus depuis le dépôt <code>fichiers.numerique.gouv.fr</code> lors du moissonnage. L'inclusion des délibérations <strong>Open Data Toulouse Métropole</strong> est désactivée par défaut et réservée au bouton <em>Recherche étendue</em>. Chaque réponse passe par recherche hybride, réordonnancement (<code>openweight-rerank</code>), synthèse (<code>openweight-large</code>) et une passe d'audit anti-hallucination (<code>openweight-medium</code>) sur Albert API (DINUM).</p>
+        <div class="help-block help-block-wide" id="helpSourcesSection">
+          <h3>Données croisées, périmètre COMUE &amp; Architecture <span style="font-weight:400;font-size:0.82rem;color:var(--muted);">(cliquez sur une source pour ouvrir sa fiche détaillée)</span></h3>
+          <p>Dans <strong>SAPS-UT</strong>, ces sources sont complémentaires : chacune couvre une facette différente du paysage académique afin d'éviter qu'un seul jeu de données ne produise des réponses incomplètes ou non vérifiables. Les bases ouvertes (<strong>AureHAL</strong>, <strong>HAL</strong>, <strong>ANR SAPS</strong>, <strong>scanR</strong>) couvrent le périmètre élargi du site toulousain (<strong>COMUE</strong>), tandis que les données internes (<strong>DReV &amp; vivier UT-EXP</strong>) sont propres à l'<strong>Université de Toulouse (UT)</strong>. L'Open Data de <strong>Toulouse Métropole</strong> reste cloisonné dans une collection séparée et réservé à la <em>Recherche étendue</em>.</p>
+          <div class="help-sources-chips">
+            <button type="button" class="source-chip-btn is-light" data-source-key="comue">UT / COMUE</button>
+            <button type="button" class="source-chip-btn is-light" data-source-key="aurehal">1. AureHAL</button>
+            <button type="button" class="source-chip-btn is-light" data-source-key="hal">2. HAL (2022–2026)</button>
+            <button type="button" class="source-chip-btn is-light" data-source-key="anr_saps">3. ANR SAPS</button>
+            <button type="button" class="source-chip-btn is-light" data-source-key="scanr">4. scanR (#dataESR)</button>
+            <button type="button" class="source-chip-btn is-light" data-source-key="ut">5. UT (DReV + Enquête)</button>
+            <button type="button" class="source-chip-btn is-light is-extended-chip" data-source-key="metropole">6. Toulouse Métropole (étendu)</button>
+          </div>
+          <table class="help-modes-table" style="margin-top:10px;">
+            <thead>
+              <tr>
+                <th>Source (cliquable)</th>
+                <th>Périmètre</th>
+                <th>Question à laquelle elle répond</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><button type="button" class="source-table-link" data-source-key="comue">UT / COMUE</button></td>
+                <td>Site toulousain (COMUE) vs UT interne</td>
+                <td>Quel périmètre d'établissements couvrent le socle ouvert (COMUE) et le mode Vision UT (UT) ?</td>
+              </tr>
+              <tr>
+                <td><button type="button" class="source-table-link" data-source-key="aurehal">AureHAL</button></td>
+                <td>Structures du site toulousain</td>
+                <td>Quelles sont les unités officielles et leurs identifiants <code>RNSR</code> / <code>structId</code> ?</td>
+              </tr>
+              <tr>
+                <td><button type="button" class="source-table-link" data-source-key="hal">HAL</button></td>
+                <td>Publications 2022–2026 &amp; IdHAL</td>
+                <td>Qui publie activement aujourd'hui sur ce sujet et avec quel <code>IdHAL</code> ?</td>
+              </tr>
+              <tr>
+                <td><button type="button" class="source-table-link" data-source-key="scanr">scanR</button></td>
+                <td>Financements 2022–2026 par RNSR</td>
+                <td>Quels laboratoires portent des projets ANR / européens sur la thématique ?</td>
+              </tr>
+              <tr>
+                <td><button type="button" class="source-table-link" data-source-key="anr_saps">ANR SAPS</button></td>
+                <td>Projets &amp; partenaires SAPS</td>
+                <td>Qui a déjà une expérience financée SAPS, et où sont les manques (<code>has_anr_saps: false</code>) ?</td>
+              </tr>
+              <tr>
+                <td><button type="button" class="source-table-link" data-source-key="ut">UT (DReV + Enquête)</button></td>
+                <td>Interne Université de Toulouse</td>
+                <td>Quelles équipes/plateformes UT, quels pôles et quels volontaires <code>UT-EXP</code> mobiliser à l'UT ?</td>
+              </tr>
+              <tr>
+                <td><button type="button" class="source-table-link" data-source-key="metropole">Toulouse Métropole</button></td>
+                <td>Délibérations 2020–2026 (mode étendu)</td>
+                <td>Quels actes de la collectivité rapprocher des travaux scientifiques (hors mode 100 % scientifique) ?</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
         <div class="help-block help-reliability">
           <h3>Fiabilité des réponses &amp; précautions anti-hallucination</h3>
@@ -139,13 +194,41 @@
       </div>
       <div class="about-bar">
         <span><strong>Auteur :</strong> Philippe BAQUÉ (<a href="mailto:philippe@baque.fr">philippe@baque.fr</a>)</span>
-        <span><strong>Version :</strong> 1.8.2 (17 décembre 2026)</span>
+        <span><strong>Version :</strong> 1.8.3 (18 décembre 2026)</span>
         <span><strong>Copyright :</strong> © 2026 Philippe BAQUÉ</span>
       </div>
     </section>
   </main>
 
+  <div class="modal-backdrop" id="helpSourceModal" role="dialog" aria-modal="true" aria-labelledby="helpSourceModalTitle">
+    <div class="modal-card">
+      <h2 id="helpSourceModalTitle">Source de données</h2>
+      <div id="helpSourceModalBody" class="audit-modal-body"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn-primary" id="helpSourceModalCloseBtn">Fermer</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="sources-info.js"></script>
   <script>
+    const helpSourceModal = document.getElementById("helpSourceModal");
+    const helpSourceModalTitle = document.getElementById("helpSourceModalTitle");
+    const helpSourceModalBody = document.getElementById("helpSourceModalBody");
+    const helpSourceCloseBtn = document.getElementById("helpSourceModalCloseBtn");
+    if (typeof bindSourceButtons === "function" && helpSourceModal) {
+      bindSourceButtons(document.getElementById("helpSourcesSection"), helpSourceModal, helpSourceModalTitle, helpSourceModalBody);
+    }
+    if (helpSourceCloseBtn && helpSourceModal) {
+      helpSourceCloseBtn.addEventListener("click", () => helpSourceModal.classList.remove("open"));
+      helpSourceModal.addEventListener("click", (e) => {
+        if (e.target === helpSourceModal) helpSourceModal.classList.remove("open");
+      });
+      document.addEventListener("keydown", (e) => {
+        if (e.key === "Escape") helpSourceModal.classList.remove("open");
+      });
+    }
+
     document.getElementById("closeHelpWinBtn").addEventListener("click", async () => {
       try {
         const w = window.__TAURI__ && window.__TAURI__.window && window.__TAURI__.window.getCurrentWindow

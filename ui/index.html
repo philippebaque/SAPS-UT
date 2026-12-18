@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SAPS-UT v1.8.2 — Aide à la décision (Université de Toulouse)</title>
+  <title>SAPS-UT v1.8.3 — Aide à la décision (Université de Toulouse)</title>
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -17,8 +17,16 @@
         </div>
         <img src="favicon.svg" alt="SAPS-UT" class="brand-logo">
         <div class="brand">
-          <h1>SAPS-UT · Moteur d'aide à la décision <button type="button" class="ver-badge ver-btn" id="headerVerBadge" title="Cliquer pour vérifier les mises à jour">v1.8.2</button></h1>
-          <p>Université de Toulouse / COMUE · HAL · Data ANR SAPS · scanR · Toulouse Métropole</p>
+          <h1>SAPS-UT · Moteur d'aide à la décision <button type="button" class="ver-badge ver-btn" id="headerVerBadge" title="Cliquer pour vérifier les mises à jour">v1.8.3</button></h1>
+          <div class="header-sources" id="headerSourcesBar" aria-label="Sources de données (cliquer pour détails)">
+            <button type="button" class="source-chip-btn" data-source-key="comue" title="Explication du périmètre Université de Toulouse / COMUE">UT / COMUE</button>
+            <button type="button" class="source-chip-btn" data-source-key="aurehal" title="Explication de la source AureHAL">AureHAL</button>
+            <button type="button" class="source-chip-btn" data-source-key="hal" title="Explication de la source HAL">HAL</button>
+            <button type="button" class="source-chip-btn" data-source-key="anr_saps" title="Explication de la source Data ANR SAPS">ANR SAPS</button>
+            <button type="button" class="source-chip-btn" data-source-key="scanr" title="Explication de la source scanR">scanR</button>
+            <button type="button" class="source-chip-btn" data-source-key="ut" title="Explication des données internes UT (DReV & Experts)">UT (DReV)</button>
+            <button type="button" class="source-chip-btn is-extended-chip" data-source-key="metropole" title="Explication de Toulouse Métropole (Recherche étendue)">Toulouse Métropole</button>
+          </div>
         </div>
       </div>
       <div class="header-right">
@@ -160,7 +168,7 @@
     </section>
 
     <footer class="app-footer" id="appFooter">
-      SAPS-UT <strong>v1.8.2</strong> (17 décembre 2026) · © 2026 <strong>Philippe BAQUÉ</strong> — <a href="mailto:philippe@baque.fr">philippe@baque.fr</a>
+      SAPS-UT <strong>v1.8.3</strong> (18 décembre 2026) · © 2026 <strong>Philippe BAQUÉ</strong> — <a href="mailto:philippe@baque.fr">philippe@baque.fr</a>
     </footer>
   </main>
 
@@ -188,6 +196,7 @@
     </div>
   </div>
 
+  <script src="sources-info.js" defer></script>
   <script src="app.js" defer></script>
 </body>
 </html>

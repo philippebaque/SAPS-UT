@@ -20,6 +20,7 @@ use tokio::net::{TcpListener, TcpStream};
 const INDEX_HTML: &str = include_str!("../ui/index.html");
 const HELP_HTML: &str = include_str!("../ui/help.html");
 const STYLES_CSS: &str = include_str!("../ui/styles.css");
+const SOURCES_INFO_JS: &str = include_str!("../ui/sources-info.js");
 const APP_JS: &str = include_str!("../ui/app.js");
 const FAVICON_SVG: &str = include_str!("../ui/favicon.svg");
 const UT_LOGO_PNG: &[u8] = include_bytes!("../ui/ut-logo.png");
@@ -204,6 +205,15 @@ async fn handle_connection(
                 "200 OK",
                 "text/css; charset=utf-8",
                 STYLES_CSS.as_bytes(),
+            )
+            .await?;
+        }
+        ("GET", "/sources-info.js") => {
+            write_http_response(
+                &mut stream,
+                "200 OK",
+                "application/javascript; charset=utf-8",
+                SOURCES_INFO_JS.as_bytes(),
             )
             .await?;
         }
