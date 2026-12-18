@@ -9,7 +9,7 @@ use saps_harvester::export::{
     export_markdown, export_odt, export_pdf, suggest_export_filename, ExportFormat, ExportPayload,
 };
 use saps_harvester::harvester::{
-    build_http_client, run_harvest_with_ut_url, HarvestSummary,
+    build_http_client, run_harvest_with_options, HarvestSummary,
 };
 use saps_harvester::updater::{check_latest_release, get_app_info, AppInfo, UpdateCheckResult};
 use saps_harvester::ut_data::DEFAULT_UT_DRIVE_URL;
@@ -33,6 +33,8 @@ struct DesktopConfig {
     collection: String,
     #[serde(default)]
     ut_drive_url: Option<String>,
+    #[serde(default)]
+    extra_tutelles: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -42,6 +44,7 @@ struct DesktopConfigView {
     api_key_storage: String,
     collection: String,
     ut_drive_url: String,
+    extra_tutelles: String,
     data_dir: String,
     has_local_data: bool,
     has_ut_data: bool,
@@ -360,6 +363,12 @@ fn get_desktop_config(state: State<'_, AppState>) -> DesktopConfigView {
     let has_local_data = out_dir.join("albert_laboratoires.json").exists();
     let has_ut_data = out_dir.join("albert_ut_competences.json").exists();
     let ut_drive_url = effective_ut_drive_url(None, &state).unwrap_or_default();
+    let extra_tutelles = state
+        .config
+        .lock()
+        .ok()
+        .and_then(|c| c.extra_tutelles.clone())
+        .unwrap_or_default();
     let harvested_at = read_local_harvest_date(&out_dir);
 
     DesktopConfigView {
@@ -368,6 +377,7 @@ fn get_desktop_config(state: State<'_, AppState>) -> DesktopConfigView {
         api_key_storage: storage,
         collection,
         ut_drive_url,
+        extra_tutelles,
         data_dir: out_dir.display().to_string(),
         has_local_data,
         has_ut_data,
@@ -381,6 +391,7 @@ fn save_desktop_config(
     api_key: Option<String>,
     collection: Option<String>,
     ut_drive_url: Option<String>,
+    extra_tutelles: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<DesktopConfigView, String> {
     let config_dir = state
@@ -404,6 +415,9 @@ fn save_desktop_config(
         }
         if let Some(u) = ut_drive_url {
             guard.ut_drive_url = Some(u.trim().to_string());
+        }
+        if let Some(ex) = extra_tutelles {
+            guard.extra_tutelles = Some(ex.trim().to_string());
         }
         fs::create_dir_all(&config_dir).map_err(|e| e.to_string())?;
 
@@ -498,13 +512,28 @@ async fn ask_albert(
 #[tauri::command]
 async fn run_harvest_cmd(
     ut_drive_url: Option<String>,
+    extra_tutelles: Option<String>,
     state: State<'_, AppState>,
 ) -> Result<HarvestSummary, String> {
     let out_dir = effective_output_dir(&state);
     let effective_url = effective_ut_drive_url(ut_drive_url.as_deref(), &state);
-    run_harvest_with_ut_url(&state.client, &out_dir, effective_url.as_deref())
-        .await
-        .map_err(|e| e.to_string())
+    let effective_extra = extra_tutelles
+        .or_else(|| {
+            state
+                .config
+                .lock()
+                .ok()
+                .and_then(|c| c.extra_tutelles.clone())
+        })
+        .filter(|s| !s.trim().is_empty());
+    run_harvest_with_options(
+        &state.client,
+        &out_dir,
+        effective_url.as_deref(),
+        effective_extra.as_deref(),
+    )
+    .await
+    .map_err(|e| e.to_string())
 }
 
 #[tauri::command]

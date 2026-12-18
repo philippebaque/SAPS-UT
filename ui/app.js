@@ -55,7 +55,7 @@ function roleShortTag(role) {
 }
 
 let currentRole = "mediateur";
-let currentAppVersion = "1.8.3";
+let currentAppVersion = "1.8.4";
 let lastRawMarkdown = "";
 let lastRagResult = null;
 let pendingDownloadUrl = "";
@@ -1139,6 +1139,8 @@ async function initDesktopOrWeb() {
     document.getElementById("pushBtn").style.display = "none";
     const utDriveInputWeb = document.getElementById("utDriveUrlInput");
     if (utDriveInputWeb) utDriveInputWeb.disabled = true;
+    const extraTutellesWeb = document.getElementById("extraTutellesInput");
+    if (extraTutellesWeb) extraTutellesWeb.disabled = true;
     apiKeyInput.disabled = true;
     apiKeyInput.placeholder = "Mode Web CLI : jeton lu depuis ALBERT_API_KEY / instance_albert.sh";
     document.getElementById("checkUpdateBtn").addEventListener("click", () => checkUpdates(true));
@@ -1146,6 +1148,7 @@ async function initDesktopOrWeb() {
   }
 
   const utDriveUrlInput = document.getElementById("utDriveUrlInput");
+  const extraTutellesInput = document.getElementById("extraTutellesInput");
 
   try {
     const cfg = await invoke("get_desktop_config");
@@ -1156,6 +1159,9 @@ async function initDesktopOrWeb() {
     }
     if (utDriveUrlInput && typeof cfg.ut_drive_url === "string") {
       utDriveUrlInput.value = cfg.ut_drive_url;
+    }
+    if (extraTutellesInput && typeof cfg.extra_tutelles === "string") {
+      extraTutellesInput.value = cfg.extra_tutelles;
     }
     if (cfg.has_api_key) {
       apiKeyInput.placeholder = `Clé configurée (${cfg.api_key_masked})`;
@@ -1179,11 +1185,15 @@ async function initDesktopOrWeb() {
       const cfg = await invoke("save_desktop_config", {
         apiKey: apiKeyInput.value.trim() || null,
         collection: defaultColInput.value.trim() || null,
-        utDriveUrl: utDriveUrlInput ? utDriveUrlInput.value.trim() : null
+        utDriveUrl: utDriveUrlInput ? utDriveUrlInput.value.trim() : null,
+        extraTutelles: extraTutellesInput ? extraTutellesInput.value.trim() : null
       });
       collectionInput.value = cfg.collection;
       if (utDriveUrlInput && typeof cfg.ut_drive_url === "string") {
         utDriveUrlInput.value = cfg.ut_drive_url;
+      }
+      if (extraTutellesInput && typeof cfg.extra_tutelles === "string") {
+        extraTutellesInput.value = cfg.extra_tutelles;
       }
       if (cfg.has_api_key) {
         apiKeyInput.value = "";
@@ -1199,13 +1209,15 @@ async function initDesktopOrWeb() {
   document.getElementById("harvestBtn").addEventListener("click", async (e) => {
     const btn = e.currentTarget;
     btn.disabled = true;
-    desktopMsg.textContent = "Moissonnage en cours (AureHAL, HAL, ANR SAPS, scanR, Métropole + Dépôt UT)…";
+    desktopMsg.textContent = "Moissonnage en cours (#dataESR, AureHAL, HAL, ANR SAPS, scanR, Métropole + Dépôt UT)…";
     try {
       const sum = await invoke("run_harvest_cmd", {
-        utDriveUrl: utDriveUrlInput ? utDriveUrlInput.value.trim() : null
+        utDriveUrl: utDriveUrlInput ? utDriveUrlInput.value.trim() : null,
+        extraTutelles: extraTutellesInput ? extraTutellesInput.value.trim() : null
       });
+      const ignInfo = typeof sum.ignored_structures === "number" ? `, ${sum.ignored_structures} écartée(s) -> aurehal_ignored.json` : "";
       desktopMsg.textContent =
-        `Moissonnage terminé : ${sum.labs} labos, ${sum.researchers} chercheurs, ${sum.saps_projects} projets SAPS, ${sum.deliberations} délibérations, ${sum.ut_units} unités DReV UT, ${sum.ut_experts} experts UT (${sum.output_dir}).`;
+        `Moissonnage terminé : ${sum.labs} labos, ${sum.researchers} chercheurs, ${sum.saps_projects} projets SAPS, ${sum.deliberations} délibérations, ${sum.ut_units} unités DReV UT, ${sum.ut_experts} experts UT${ignInfo} (${sum.output_dir}).`;
     } catch (err) {
       desktopMsg.textContent = `Erreur moissonnage : ${err}`;
     } finally {

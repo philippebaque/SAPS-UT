@@ -3,7 +3,7 @@ use saps_harvester::albert::{
     ask_albert_with_scope, push_to_albert, run_live_golden_eval, run_offline_golden_eval,
     DEFAULT_COLLECTION_NAME,
 };
-use saps_harvester::harvester::{build_http_client, run_harvest, run_harvest_with_ut_url};
+use saps_harvester::harvester::{build_http_client, run_harvest, run_harvest_with_options};
 use saps_harvester::server::serve_web_ui;
 use saps_harvester::ut_data::{run_ut_drive_import, DEFAULT_UT_DRIVE_URL};
 use std::env;
@@ -14,13 +14,14 @@ fn print_usage() {
         r#"saps_harvester — Moissonneur SAPS Université de Toulouse / COMUE & client Albert API
 
 USAGE:
-  saps_harvester [harvest] [--ut-url <URL>] [--no-ut]
-      Moissonne AureHAL, HAL, Data ANR SAPS, scanR (#dataESR), Toulouse Métropole
+  saps_harvester [harvest] [--ut-url <URL>] [--no-ut] [--extra-tutelles <LISTE>]
+      Moissonne #dataESR (Occitanie/UT), AureHAL, HAL, Data ANR SAPS, scanR, Toulouse Métropole
       et le dépôt UT (fichiers.numerique.gouv.fr) sans conserver de fichiers bruts localement,
-      puis génère les fiches JSON dans output_albert/.
+      puis génère les fiches JSON (+ aurehal_ignored.json) dans output_albert/.
       Options :
-        --ut-url <URL>  URL LaSuite Fichiers UT (défaut: dépôt UT configuré / UT_DRIVE_URL)
-        --no-ut         Ignore le dépôt UT (sources ouvertes uniquement)
+        --ut-url <URL>             URL LaSuite Fichiers UT (défaut: dépôt UT configuré / UT_DRIVE_URL)
+        --no-ut                    Ignore le dépôt UT (sources ouvertes uniquement)
+        --extra-tutelles <LISTE>   Tutelles, RNSR ou structId additionnels (virgules ou extra_structures.txt)
 
   saps_harvester import-ut [--url <URL>] [--no-hal]
       Récupère uniquement les fiches de compétences DReV UT (PDF) et le classeur Excel
@@ -73,6 +74,7 @@ async fn main() -> Result<()> {
                 run_harvest(&client, output_dir).await?;
             } else {
                 let mut ut_url_opt: Option<String> = None;
+                let mut extra_tutelles_opt: Option<String> = None;
                 let mut no_ut = false;
                 let mut i = 1usize;
                 while i < args.len() {
@@ -85,15 +87,26 @@ async fn main() -> Result<()> {
                                     .clone(),
                             );
                         }
+                        "--extra-tutelles" => {
+                            i += 1;
+                            extra_tutelles_opt = Some(
+                                args.get(i)
+                                    .ok_or_else(|| anyhow!("Valeur manquante après --extra-tutelles"))?
+                                    .clone(),
+                            );
+                        }
                         "--no-ut" => no_ut = true,
                         other => return Err(anyhow!("Option inconnue: {}", other)),
                     }
                     i += 1;
                 }
                 if no_ut {
-                    run_harvest_with_ut_url(&client, output_dir, None).await?;
+                    run_harvest_with_options(&client, output_dir, None, extra_tutelles_opt.as_deref()).await?;
                 } else if let Some(u) = ut_url_opt {
-                    run_harvest_with_ut_url(&client, output_dir, Some(&u)).await?;
+                    run_harvest_with_options(&client, output_dir, Some(&u), extra_tutelles_opt.as_deref()).await?;
+                } else if extra_tutelles_opt.is_some() {
+                    let default_u = env::var("UT_DRIVE_URL").ok().filter(|s| !s.trim().is_empty()).or_else(|| Some(DEFAULT_UT_DRIVE_URL.to_string()));
+                    run_harvest_with_options(&client, output_dir, default_u.as_deref(), extra_tutelles_opt.as_deref()).await?;
                 } else {
                     run_harvest(&client, output_dir).await?;
                 }

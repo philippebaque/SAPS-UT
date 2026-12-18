@@ -30,10 +30,10 @@
       whatItIs:
         "Référentiel officiel des structures de recherche associé à HAL (CNRS / CCSD). Il recense les unités, acronymes, intitulés complets, codes UMR/UR, tutelles (parentName_s), sites web, identifiants techniques structId et surtout leur identifiant national RNSR (9 chiffres + 1 lettre).",
       howUsed:
-        "Dans src/harvester.rs, SAPS-UT exécute la requête AUREHAL_TOULOUSE_QUERY (type_s:laboratory sur Toulouse et sa métropole / campus INRAE-CNRS) et fusionne les doublons de structures historiques par code RNSR afin de conserver la fiche canonique active.",
+        "Dans src/harvester.rs, SAPS-UT interroge d'abord dynamiquement #dataESR (fr-esr-principaux-etablissements-enseignement-superieur sur reg_nom=\"Occitanie\" et fr-esr-structures-recherche-publiques-actives sur l'académie/COMUE de Toulouse), puis exécute AUREHAL_TOULOUSE_QUERY. Les structures sans RNSR mais valides sont acceptées dynamiquement si leur tutelle provient de #dataESR/extension configurable OU si leur activité HAL atteint >= 5 publications récentes ; les structures écartées sont tracées dans aurehal_ignored.json.",
       whySelected: [
         "Point d'entrée et de désambiguïsation : un même laboratoire possède souvent plusieurs graphies ou fiches historiques.",
-        "Fournit des clés pivot propres (RNSR + structId) permettant d'interroger ensuite HAL, scanR et ANR SAPS sans ambiguïté."
+        "Couplé à #dataESR et à l'activité HAL réelle, ne dépend plus d'une liste figée de tutelles et journalise les écarts."
       ]
     },
     hal: {

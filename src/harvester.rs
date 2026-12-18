@@ -19,11 +19,16 @@ const ANR_SAPS_PARTNERS_URL: &str =
     "https://data.anr.fr/api/explore/v2.1/catalog/datasets/saps-partenaires/records";
 const SCANR_FINANCINGS_URL: &str =
     "https://data.enseignementsup-recherche.gouv.fr/api/explore/v2.1/catalog/datasets/export-des-financements-exposes-dans-scanr/records";
+const ESR_ETABLISSEMENTS_URL: &str =
+    "https://data.enseignementsup-recherche.gouv.fr/api/explore/v2.1/catalog/datasets/fr-esr-principaux-etablissements-enseignement-superieur/records";
+const ESR_STRUCTURES_ACTIVES_URL: &str =
+    "https://data.enseignementsup-recherche.gouv.fr/api/explore/v2.1/catalog/datasets/fr-esr-structures-recherche-publiques-actives/records";
 const TOULOUSE_DELIBS_URL: &str =
     "https://data.toulouse-metropole.fr/api/explore/v2.1/catalog/datasets/deliberations-de-2020-a-fevrier-2026-toulouse-metropole/records";
 
 // Périmètre AureHAL : laboratoires du site toulousain (Toulouse + métropole / campus INRAE-CNRS)
 const AUREHAL_TOULOUSE_QUERY: &str = "type_s:laboratory AND (address_t:Toulouse OR address_t:Auzeville OR address_t:Castanet OR address_t:Ramonville OR address_t:Blagnac OR address_t:Labege OR parentName_t:Toulouse OR name_t:Toulouse)";
+const ESR_TOULOUSE_ACAD_WHERE: &str = "startswith(code_postal,\"09\") OR startswith(code_postal,\"12\") OR startswith(code_postal,\"31\") OR startswith(code_postal,\"32\") OR startswith(code_postal,\"46\") OR startswith(code_postal,\"65\") OR startswith(code_postal,\"81\") OR startswith(code_postal,\"82\")";
 const YEAR_MIN: i64 = 2022;
 const YEAR_MAX: i64 = 2026;
 const MIN_PUBS_PER_LAB: i64 = 5;
@@ -41,6 +46,35 @@ struct LabInfo {
     website: String,
     institutions: Vec<String>,
     struct_ids: HashSet<String>,
+    needs_hal_proof: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct IgnoredStructureEntry {
+    pub name: String,
+    pub acronym: String,
+    pub code_umr: String,
+    pub rnsr: Option<String>,
+    pub struct_ids: Vec<String>,
+    pub institutions: Vec<String>,
+    pub reason: String,
+    pub hal_publications: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ExtraHarvestConfig {
+    pub parent_tokens: Vec<String>,
+    pub forced_ids: HashSet<String>,
+    pub raw_entries: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct DynamicAcademicRegistry {
+    pub parent_tokens: HashSet<String>,
+    pub active_rnsrs: HashSet<String>,
+    pub esr_etab_count: usize,
+    pub esr_struct_count: usize,
+    pub from_api: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -227,6 +261,192 @@ fn is_public_academic_parent(parents: &[String]) -> bool {
     })
 }
 
+/// Analyse la liste configurable de tutelles / identifiants supplémentaires (`extra_structures.txt`, `SAPS_EXTRA_TUTELLES`, Paramètres Desktop).
+pub fn parse_extra_harvest_entries(raw_inputs: &[&str]) -> ExtraHarvestConfig {
+    let rnsr_re = Regex::new(r"^(?:19|20)\d{7}[A-Z]$").unwrap();
+    let mut cfg = ExtraHarvestConfig::default();
+
+    for input in raw_inputs {
+        for raw_line in input.lines() {
+            let no_comment = raw_line.split('#').next().unwrap_or("").trim();
+            for part in no_comment.split([',', ';']) {
+                let token = part.trim();
+                if token.is_empty() {
+                    continue;
+                }
+                cfg.raw_entries.push(token.to_string());
+                let upper = token.to_uppercase();
+                if rnsr_re.is_match(&upper) || token.chars().all(|c| c.is_ascii_digit()) {
+                    cfg.forced_ids.insert(upper);
+                } else {
+                    let norm = fold_french_ascii(token);
+                    if norm.chars().count() >= 2 && !cfg.parent_tokens.contains(&norm) {
+                        cfg.parent_tokens.push(norm);
+                    }
+                }
+            }
+        }
+    }
+    cfg
+}
+
+impl ExtraHarvestConfig {
+    fn matches_ids(&self, rnsr: &Option<String>, struct_ids: &HashSet<String>) -> bool {
+        if let Some(ref r) = rnsr {
+            if self.forced_ids.contains(&r.to_uppercase()) {
+                return true;
+            }
+        }
+        struct_ids
+            .iter()
+            .any(|id| self.forced_ids.contains(&id.to_uppercase()))
+    }
+
+    fn matches_parent(&self, parents: &[String]) -> bool {
+        if self.parent_tokens.is_empty() {
+            return false;
+        }
+        parents.iter().any(|p| {
+            let norm = fold_french_ascii(p);
+            self.parent_tokens.iter().any(|tok| {
+                if tok.chars().count() <= 4 {
+                    contains_whole_word(&norm, tok)
+                } else {
+                    norm.contains(tok)
+                }
+            })
+        })
+    }
+}
+
+fn load_extra_harvest_config(output_dir: &Path, ui_extra_raw: Option<&str>) -> ExtraHarvestConfig {
+    let mut sources: Vec<String> = Vec::new();
+    let cfg_file = output_dir.join("extra_structures.txt");
+    if let Ok(content) = fs::read_to_string(&cfg_file) {
+        if !content.trim().is_empty() {
+            sources.push(content);
+        }
+    }
+    if let Ok(env_val) = std::env::var("SAPS_EXTRA_TUTELLES") {
+        if !env_val.trim().is_empty() {
+            sources.push(env_val);
+        }
+    }
+    if let Some(raw) = ui_extra_raw {
+        if !raw.trim().is_empty() {
+            sources.push(raw.to_string());
+        }
+    }
+    let refs: Vec<&str> = sources.iter().map(String::as_str).collect();
+    parse_extra_harvest_entries(&refs)
+}
+
+impl DynamicAcademicRegistry {
+    /// Construit le registre dynamique à partir des enregistrements `#dataESR`
+    /// (`fr-esr-principaux-etablissements-enseignement-superieur` + `fr-esr-structures-recherche-publiques-actives`).
+    pub fn from_records(etab_records: &[Value], struct_records: &[Value]) -> Self {
+        let mut parent_tokens: HashSet<String> = HashSet::new();
+        let mut active_rnsrs: HashSet<String> = HashSet::new();
+
+        for rec in etab_records {
+            for field in ["uo_lib", "nom_court", "sigle"] {
+                if let Some(s) = rec.get(field).and_then(|v| v.as_str()) {
+                    let norm = fold_french_ascii(s);
+                    if norm.chars().count() >= 3 {
+                        parent_tokens.insert(norm);
+                    }
+                }
+            }
+        }
+
+        for rec in struct_records {
+            if let Some(rnsr) = rec.get("numero_national_de_structure").and_then(|v| v.as_str()) {
+                let clean = rnsr.trim().to_uppercase();
+                if !clean.is_empty() {
+                    active_rnsrs.insert(clean);
+                }
+            }
+            for arr_field in ["tutelles", "sigles_des_tutelles"] {
+                for t in extract_str_vec(rec.get(arr_field)) {
+                    let norm = fold_french_ascii(&t);
+                    if norm.chars().count() >= 3 {
+                        parent_tokens.insert(norm);
+                    }
+                }
+            }
+        }
+
+        let from_api = !etab_records.is_empty() || !struct_records.is_empty();
+        Self {
+            parent_tokens,
+            active_rnsrs,
+            esr_etab_count: etab_records.len(),
+            esr_struct_count: struct_records.len(),
+            from_api,
+        }
+    }
+
+    fn matches_parent(&self, parents: &[String]) -> bool {
+        if self.parent_tokens.is_empty() {
+            return false;
+        }
+        parents.iter().any(|p| {
+            let norm = fold_french_ascii(p);
+            if norm.chars().count() < 3 {
+                return false;
+            }
+            if self.parent_tokens.contains(&norm) {
+                return true;
+            }
+            self.parent_tokens.iter().any(|tok| {
+                if tok.chars().count() <= 4 {
+                    contains_whole_word(&norm, tok)
+                } else {
+                    norm.contains(tok) || (norm.chars().count() >= 8 && tok.contains(&norm))
+                }
+            })
+        })
+    }
+}
+
+async fn fetch_dynamic_esr_registry(client: &Client) -> DynamicAcademicRegistry {
+    let (etab_res, struct_res) = tokio::join!(
+        fetch_ods_paginated(
+            client,
+            ESR_ETABLISSEMENTS_URL,
+            &[("where", "reg_nom=\"Occitanie\"")],
+            100,
+        ),
+        fetch_ods_paginated(
+            client,
+            ESR_STRUCTURES_ACTIVES_URL,
+            &[("where", ESR_TOULOUSE_ACAD_WHERE)],
+            400,
+        )
+    );
+
+    let etabs = etab_res.unwrap_or_else(|e| {
+        eprintln!("   [Attention] #dataESR établissements indisponible ({}).", e);
+        Vec::new()
+    });
+    let structs = struct_res.unwrap_or_else(|e| {
+        eprintln!("   [Attention] #dataESR structures actives indisponible ({}).", e);
+        Vec::new()
+    });
+
+    DynamicAcademicRegistry::from_records(&etabs, &structs)
+}
+
+fn is_dynamic_academic_parent(
+    parents: &[String],
+    esr_registry: &DynamicAcademicRegistry,
+    extra_cfg: &ExtraHarvestConfig,
+) -> bool {
+    extra_cfg.matches_parent(parents)
+        || esr_registry.matches_parent(parents)
+        || is_public_academic_parent(parents)
+}
+
 fn looks_like_hospital_ward_or_admin(name: &str, acronym: &str) -> bool {
     let lower = name.to_lowercase();
     if lower.contains("[chu")
@@ -288,7 +508,11 @@ async fn fetch_ods_paginated(
 }
 
 /// 1. Récupère les laboratoires toulousains depuis AureHAL (avec RNSR ou code UMR/UR/EA public).
-async fn fetch_active_labs(client: &Client) -> Result<Vec<LabInfo>> {
+async fn fetch_active_labs_with_registry(
+    client: &Client,
+    esr_registry: &DynamicAcademicRegistry,
+    extra_cfg: &ExtraHarvestConfig,
+) -> Result<(Vec<LabInfo>, Vec<IgnoredStructureEntry>)> {
     let rnsr_re = Regex::new(r"\b\d{9}[A-Z]\b")?;
     let mut all_docs = Vec::new();
     let mut start = 0usize;
@@ -343,9 +567,11 @@ async fn fetch_active_labs(client: &Client) -> Result<Vec<LabInfo>> {
         website: String,
         institutions: Vec<String>,
         struct_ids: HashSet<String>,
+        in_geo_scope: bool,
     }
 
     let mut groups: HashMap<String, LabGroup> = HashMap::new();
+    let mut ignored: Vec<IgnoredStructureEntry> = Vec::new();
 
     for doc in all_docs {
         let docid = extract_str_or_first(doc.get("docid"));
@@ -365,34 +591,43 @@ async fn fetch_active_labs(client: &Client) -> Result<Vec<LabInfo>> {
             .and_then(|y| y.parse::<i64>().ok())
             .unwrap_or(9999);
 
-        let in_toulouse = if !address.is_empty() {
-            is_toulouse_address(&address)
-        } else {
-            fold_french_ascii(&name).contains("toulouse")
-                || has_toulouse_academic_parent(&institutions)
-        };
-        if !in_toulouse {
-            continue;
-        }
-
         let rnsrs = extract_str_vec(doc.get("rnsr_s"));
         let parsed_rnsr = rnsrs
             .iter()
             .filter_map(|r| rnsr_re.find(&r.to_uppercase()).map(|m| m.as_str().to_string()))
             .next();
 
+        let esr_certified_rnsr = parsed_rnsr
+            .as_deref()
+            .map(|r| esr_registry.active_rnsrs.contains(r))
+            .unwrap_or(false);
+        let extra_forced_doc = extra_cfg.matches_ids(&parsed_rnsr, &HashSet::from([docid.clone()]))
+            || extra_cfg.matches_parent(&institutions);
+
+        let in_toulouse = if !address.is_empty() {
+            is_toulouse_address(&address)
+        } else {
+            fold_french_ascii(&name).contains("toulouse")
+                || has_toulouse_academic_parent(&institutions)
+        };
+        let in_geo = in_toulouse || esr_certified_rnsr || extra_forced_doc;
+        if !in_geo {
+            ignored.push(IgnoredStructureEntry {
+                name,
+                acronym,
+                code_umr,
+                rnsr: parsed_rnsr,
+                struct_ids: vec![docid],
+                institutions,
+                reason: "hors_perimetre_geographique".to_string(),
+                hal_publications: None,
+            });
+            continue;
+        }
+
         let group_key = if let Some(ref rnsr) = parsed_rnsr {
             rnsr.clone()
         } else {
-            if looks_like_hospital_ward_or_admin(&name, &acronym) {
-                continue;
-            }
-            if code_umr.is_empty() && (acronym.is_empty() || !is_public_academic_parent(&institutions)) {
-                continue;
-            }
-            if !is_public_academic_parent(&institutions) && !has_toulouse_academic_parent(&institutions) {
-                continue;
-            }
             let norm_name = fold_french_ascii(&name);
             let norm_acro = fold_french_ascii(&acronym);
             if !norm_acro.is_empty() {
@@ -406,6 +641,7 @@ async fn fetch_active_labs(client: &Client) -> Result<Vec<LabInfo>> {
         if entry.rnsr.is_none() {
             entry.rnsr = parsed_rnsr;
         }
+        entry.in_geo_scope |= in_geo;
         entry.struct_ids.insert(docid);
 
         if valid_s == "VALID" {
@@ -446,36 +682,122 @@ async fn fetch_active_labs(client: &Client) -> Result<Vec<LabInfo>> {
         }
     }
 
-    let mut labs: Vec<LabInfo> = groups
-        .into_iter()
-        .filter(|(_, g)| g.has_valid || (g.rnsr.is_some() && g.active_in_window))
-        .map(|(_, g)| {
-            let id_key = if let Some(ref rnsr) = g.rnsr {
-                rnsr.clone()
-            } else if !g.code_umr.is_empty() {
-                fold_french_ascii(&g.code_umr).replace(' ', "")
+    let mut labs: Vec<LabInfo> = Vec::new();
+    for (_, g) in groups {
+        let mut sids: Vec<String> = g.struct_ids.iter().cloned().collect();
+        sids.sort();
+        let forced = extra_cfg.matches_ids(&g.rnsr, &g.struct_ids)
+            || extra_cfg.matches_parent(&g.institutions);
+        let rnsr_esr = g
+            .rnsr
+            .as_deref()
+            .map(|r| esr_registry.active_rnsrs.contains(r))
+            .unwrap_or(false);
+
+        if let Some(ref rnsr) = g.rnsr {
+            if g.has_valid || g.active_in_window || rnsr_esr || forced {
+                labs.push(LabInfo {
+                    id_key: rnsr.clone(),
+                    rnsr: g.rnsr,
+                    code_umr: g.code_umr,
+                    acronym: g.acronym,
+                    name: g.name,
+                    website: g.website,
+                    institutions: if g.institutions.is_empty() {
+                        vec!["Université de Toulouse".to_string()]
+                    } else {
+                        g.institutions
+                    },
+                    struct_ids: g.struct_ids,
+                    needs_hal_proof: false,
+                });
             } else {
-                fold_french_ascii(&g.acronym).replace(' ', "_")
-            };
-            LabInfo {
-                id_key,
-                rnsr: g.rnsr,
-                code_umr: g.code_umr,
-                acronym: g.acronym,
-                name: g.name,
-                website: g.website,
-                institutions: if g.institutions.is_empty() {
-                    vec!["Université de Toulouse".to_string()]
-                } else {
-                    g.institutions
-                },
-                struct_ids: g.struct_ids,
+                ignored.push(IgnoredStructureEntry {
+                    name: g.name,
+                    acronym: g.acronym,
+                    code_umr: g.code_umr,
+                    rnsr: g.rnsr,
+                    struct_ids: sids,
+                    institutions: g.institutions,
+                    reason: "fiche_rnsr_cloturee".to_string(),
+                    hal_publications: None,
+                });
             }
-        })
-        .collect();
+            continue;
+        }
+
+        // Fiche AureHAL sans RNSR :
+        if looks_like_hospital_ward_or_admin(&g.name, &g.acronym) && !forced {
+            ignored.push(IgnoredStructureEntry {
+                name: g.name,
+                acronym: g.acronym,
+                code_umr: g.code_umr,
+                rnsr: None,
+                struct_ids: sids,
+                institutions: g.institutions,
+                reason: "service_hospitalier_ou_administratif".to_string(),
+                hal_publications: None,
+            });
+            continue;
+        }
+
+        let dyn_parent_ok = is_dynamic_academic_parent(&g.institutions, esr_registry, extra_cfg);
+        let has_unit_marker = !g.code_umr.is_empty() || !g.acronym.is_empty();
+        let active_ok = g.has_valid || g.active_in_window;
+
+        let (keep, needs_hal_proof) = if forced {
+            (true, false)
+        } else if active_ok && dyn_parent_ok && (has_unit_marker || has_toulouse_academic_parent(&g.institutions)) {
+            (true, false)
+        } else if g.has_valid && (has_unit_marker || !g.institutions.is_empty()) {
+            // Amélioration 2 : structure VALID non-administrative sans RNSR ni tutelle listée,
+            // retenue dynamiquement si son activité HAL récente atteint >= MIN_PUBS_PER_LAB
+            (true, true)
+        } else {
+            (false, false)
+        };
+
+        if !keep {
+            ignored.push(IgnoredStructureEntry {
+                name: g.name,
+                acronym: g.acronym,
+                code_umr: g.code_umr,
+                rnsr: None,
+                struct_ids: sids,
+                institutions: g.institutions,
+                reason: "sans_rnsr_et_fiche_non_valide".to_string(),
+                hal_publications: None,
+            });
+            continue;
+        }
+
+        let id_key = if !g.code_umr.is_empty() {
+            fold_french_ascii(&g.code_umr).replace(' ', "")
+        } else if !g.acronym.is_empty() {
+            fold_french_ascii(&g.acronym).replace(' ', "_")
+        } else {
+            format!("hal_{}", fold_french_ascii(&g.name).replace(' ', "_"))
+        };
+
+        labs.push(LabInfo {
+            id_key,
+            rnsr: None,
+            code_umr: g.code_umr,
+            acronym: g.acronym,
+            name: g.name,
+            website: g.website,
+            institutions: if g.institutions.is_empty() {
+                vec!["Université de Toulouse".to_string()]
+            } else {
+                g.institutions
+            },
+            struct_ids: g.struct_ids,
+            needs_hal_proof,
+        });
+    }
 
     labs.sort_by(|a, b| a.id_key.cmp(&b.id_key));
-    Ok(labs)
+    Ok((labs, ignored))
 }
 
 /// 2. Récupère tous les projets ANR SAPS et leurs partenaires (saps-projets + saps-partenaires).
@@ -827,13 +1149,16 @@ fn build_albert_documents(
     anr_projects: &[AnrProject],
     scanr_by_rnsr: &HashMap<String, Vec<ScanrProject>>,
     delibs: &[Deliberation],
+    ignored: &mut Vec<IgnoredStructureEntry>,
 ) -> (
     Vec<AlbertDocument>,
     Vec<AlbertDocument>,
     Vec<AlbertDocument>,
     Vec<AlbertDocument>,
+    usize,
 ) {
     let mut lab_chunks = Vec::new();
+    let mut promoted_by_hal = 0usize;
     let mut researchers: HashMap<String, ResearcherProfile> = HashMap::new();
     let id_sanitize_re = Regex::new(r"[^a-zA-Z0-9_-]").unwrap();
 
@@ -844,7 +1169,26 @@ fn build_albert_documents(
         let num_found = hal_data["numFound"].as_i64().unwrap_or(0);
 
         if num_found < MIN_PUBS_PER_LAB || docs.is_empty() {
+            let mut sids: Vec<String> = lab.struct_ids.iter().cloned().collect();
+            sids.sort();
+            ignored.push(IgnoredStructureEntry {
+                name: lab.name.clone(),
+                acronym: lab.acronym.clone(),
+                code_umr: lab.code_umr.clone(),
+                rnsr: lab.rnsr.clone(),
+                struct_ids: sids,
+                institutions: lab.institutions.clone(),
+                reason: if lab.needs_hal_proof {
+                    "sans_rnsr_ni_tutelle_esr_activite_hal_insuffisante".to_string()
+                } else {
+                    "activite_hal_inferieure_au_seuil".to_string()
+                },
+                hal_publications: Some(num_found),
+            });
             continue;
+        }
+        if lab.needs_hal_proof {
+            promoted_by_hal += 1;
         }
 
         let mut kw_counts: HashMap<String, usize> = HashMap::new();
@@ -1280,7 +1624,7 @@ fn build_albert_documents(
         })
         .collect();
 
-    (lab_chunks, researcher_chunks, saps_chunks, territorial_chunks)
+    (lab_chunks, researcher_chunks, saps_chunks, territorial_chunks, promoted_by_hal)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1291,6 +1635,8 @@ pub struct HarvestSummary {
     pub deliberations: usize,
     pub ut_units: usize,
     pub ut_experts: usize,
+    #[serde(default)]
+    pub ignored_structures: usize,
     #[serde(default)]
     pub harvested_at: String,
     pub output_dir: String,
@@ -1343,7 +1689,7 @@ pub fn build_http_client() -> Result<Client> {
 
 pub async fn run_harvest(client: &Client, output_dir: &Path) -> Result<HarvestSummary> {
     let default_url = resolve_default_ut_drive_url();
-    run_harvest_with_ut_url(client, output_dir, default_url.as_deref()).await
+    run_harvest_with_options(client, output_dir, default_url.as_deref(), None).await
 }
 
 pub async fn run_harvest_with_ut_url(
@@ -1351,22 +1697,41 @@ pub async fn run_harvest_with_ut_url(
     output_dir: &Path,
     ut_drive_url: Option<&str>,
 ) -> Result<HarvestSummary> {
-    fs::create_dir_all(output_dir)?;
+    run_harvest_with_options(client, output_dir, ut_drive_url, None).await
+}
 
-    println!("1. Extraction AureHAL (Toulouse), Data ANR SAPS et Délibérations Toulouse Métropole...");
+pub async fn run_harvest_with_options(
+    client: &Client,
+    output_dir: &Path,
+    ut_drive_url: Option<&str>,
+    extra_tutelles_raw: Option<&str>,
+) -> Result<HarvestSummary> {
+    fs::create_dir_all(output_dir)?;
+    let extra_cfg = load_extra_harvest_config(output_dir, extra_tutelles_raw);
+
+    println!("1. Extraction dynamique #dataESR (Occitanie/UT), AureHAL, Data ANR SAPS et Toulouse Métropole...");
+    let esr_registry = fetch_dynamic_esr_registry(client).await;
+    println!(
+        "   -> Référentiel #dataESR : {} établissements Occitanie, {} structures RNSR actives ({} tutelles dynamiques, {} règle(s) locale(s)).",
+        esr_registry.esr_etab_count,
+        esr_registry.esr_struct_count,
+        esr_registry.parent_tokens.len(),
+        extra_cfg.raw_entries.len()
+    );
+
     let (labs_res, anr_res, delibs_res) = tokio::join!(
-        fetch_active_labs(client),
+        fetch_active_labs_with_registry(client, &esr_registry, &extra_cfg),
         fetch_anr_saps_projects(client),
         fetch_toulouse_deliberations(client)
     );
-    let labs = labs_res.context("Échec de l'interrogation AureHAL")?;
+    let (labs, mut ignored_structures) = labs_res.context("Échec de l'interrogation AureHAL")?;
     let anr_projects = anr_res.context("Échec de l'interrogation Data ANR")?;
     let delibs = delibs_res.unwrap_or_else(|e| {
         eprintln!("   [Attention] Open Data Toulouse Métropole indisponible: {}", e);
         Vec::new()
     });
     println!(
-        "   -> {} unités AureHAL, {} projets ANR SAPS, {} délibérations métropolitaines chargées.",
+        "   -> {} unités candidates AureHAL, {} projets ANR SAPS, {} délibérations métropolitaines chargées.",
         labs.len(),
         anr_projects.len(),
         delibs.len()
@@ -1396,9 +1761,22 @@ pub async fn run_harvest_with_ut_url(
         scanr_by_rnsr.len()
     );
 
-    println!("3. Fusion et formatage des fiches + prompts pour Albert API...");
-    let (lab_chunks, researcher_chunks, saps_chunks, territorial_chunks) =
-        build_albert_documents(&labs, &hal_results, &anr_projects, &scanr_by_rnsr, &delibs);
+    println!("3. Fusion et formatage des fiches + journal des écarts...");
+    let (lab_chunks, researcher_chunks, saps_chunks, territorial_chunks, promoted_by_hal) =
+        build_albert_documents(
+            &labs,
+            &hal_results,
+            &anr_projects,
+            &scanr_by_rnsr,
+            &delibs,
+            &mut ignored_structures,
+        );
+    if promoted_by_hal > 0 {
+        println!(
+            "   -> {} unité(s) sans RNSR intégrée(s) dynamiquement par activité HAL (>= {} publications).",
+            promoted_by_hal, MIN_PUBS_PER_LAB
+        );
+    }
 
     fs::write(
         output_dir.join("albert_laboratoires.json"),
@@ -1449,6 +1827,21 @@ pub async fn run_harvest_with_ut_url(
         .unwrap_or(0);
     let (harvested_at, harvested_date_short) = format_utc_timestamp(now_secs);
 
+    ignored_structures.sort_by(|a, b| a.reason.cmp(&b.reason).then_with(|| a.name.cmp(&b.name)));
+    let ignored_report = json!({
+        "generated_at": harvested_at,
+        "esr_registry_active": esr_registry.from_api,
+        "esr_etablissements_occitanie": esr_registry.esr_etab_count,
+        "esr_structures_rnsr_actives": esr_registry.esr_struct_count,
+        "extra_rules": extra_cfg.raw_entries,
+        "total_ignored": ignored_structures.len(),
+        "items": ignored_structures,
+    });
+    fs::write(
+        output_dir.join("aurehal_ignored.json"),
+        serde_json::to_string_pretty(&ignored_report)?,
+    )?;
+
     let summary = HarvestSummary {
         labs: lab_chunks.len(),
         researchers: researcher_chunks.len(),
@@ -1456,6 +1849,7 @@ pub async fn run_harvest_with_ut_url(
         deliberations: territorial_chunks.len(),
         ut_units,
         ut_experts,
+        ignored_structures: ignored_structures.len(),
         harvested_at: harvested_at.clone(),
         output_dir: output_dir.display().to_string(),
     };
@@ -1463,6 +1857,10 @@ pub async fn run_harvest_with_ut_url(
     let meta_json = json!({
         "harvested_at": harvested_at,
         "harvested_date_short": harvested_date_short,
+        "esr_registry_active": esr_registry.from_api,
+        "esr_structures_rnsr_actives": esr_registry.esr_struct_count,
+        "extra_rules_count": extra_cfg.raw_entries.len(),
+        "ignored_structures": summary.ignored_structures,
         "labs": summary.labs,
         "researchers": summary.researchers,
         "saps_projects": summary.saps_projects,
@@ -1476,7 +1874,7 @@ pub async fn run_harvest_with_ut_url(
     )?;
 
     println!(
-        "Terminé ({}) : {} labos, {} chercheurs, {} projets SAPS, {} délibérations, {} unités DReV UT, {} experts UT générés dans {}/ (+ albert_prompts.json).",
+        "Terminé ({}) : {} labos, {} chercheurs, {} projets SAPS, {} délibérations, {} unités DReV UT, {} experts UT, {} structure(s) écartée(s) (aurehal_ignored.json) générés dans {}/.",
         summary.harvested_at,
         summary.labs,
         summary.researchers,
@@ -1484,8 +1882,106 @@ pub async fn run_harvest_with_ut_url(
         summary.deliberations,
         summary.ut_units,
         summary.ut_experts,
+        summary.ignored_structures,
         output_dir.display()
     );
 
     Ok(summary)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_dynamic_esr_registry_and_extra_config() {
+        let etabs = vec![json!({
+            "uo_lib": "École nationale d'ingénieurs de Tarbes",
+            "nom_court": "UTTOP",
+            "sigle": "ENIT"
+        })];
+        let structs = vec![json!({
+            "numero_national_de_structure": "201923456X",
+            "tutelles": ["Office national d'études et de recherches aérospatiales"],
+            "sigles_des_tutelles": ["ONERA", "IMT MINES ALBI"]
+        })];
+
+        let reg = DynamicAcademicRegistry::from_records(&etabs, &structs);
+        assert!(reg.from_api);
+        assert!(reg.active_rnsrs.contains("201923456X"));
+        assert!(is_dynamic_academic_parent(
+            &["ONERA".to_string()],
+            &reg,
+            &ExtraHarvestConfig::default()
+        ));
+        assert!(is_dynamic_academic_parent(
+            &["UTTOP".to_string()],
+            &reg,
+            &ExtraHarvestConfig::default()
+        ));
+
+        let extra = parse_extra_harvest_entries(&["Météo-France, 998877\n202411223Z # commentaire"]);
+        assert!(extra.matches_parent(&["Centre national Météo-France".to_string()]));
+        assert!(extra.matches_ids(&Some("202411223Z".to_string()), &HashSet::new()));
+        assert!(extra.matches_ids(&None, &HashSet::from(["998877".to_string()])));
+    }
+
+    #[test]
+    fn test_hal_activity_promotion_and_ignored_log() {
+        let lab_promoted = LabInfo {
+            id_key: "lab_onera".to_string(),
+            rnsr: None,
+            code_umr: "".to_string(),
+            acronym: "DPHY".to_string(),
+            name: "Département Physique".to_string(),
+            website: String::new(),
+            institutions: vec!["Organisme Spécialisé".to_string()],
+            struct_ids: HashSet::from(["55501".to_string()]),
+            needs_hal_proof: true,
+        };
+        let lab_insufficient = LabInfo {
+            id_key: "lab_weak".to_string(),
+            rnsr: None,
+            code_umr: "".to_string(),
+            acronym: "WEAK".to_string(),
+            name: "Équipe Émergente".to_string(),
+            website: String::new(),
+            institutions: vec!["Autre".to_string()],
+            struct_ids: HashSet::from(["55502".to_string()]),
+            needs_hal_proof: true,
+        };
+
+        let mut hal_results = HashMap::new();
+        hal_results.insert(
+            "lab_onera".to_string(),
+            json!({
+                "numFound": 6,
+                "docs": [{
+                    "halId_s": "hal-001",
+                    "title_s": "Capteurs quantiques",
+                    "producedDateY_i": 2025,
+                    "abstract_s": "Mesure gravimétrique."
+                }]
+            }),
+        );
+        hal_results.insert("lab_weak".to_string(), json!({ "numFound": 2, "docs": [] }));
+
+        let mut ignored = Vec::new();
+        let (lab_docs, _, _, _, promoted) = build_albert_documents(
+            &[lab_promoted, lab_insufficient],
+            &hal_results,
+            &[],
+            &HashMap::new(),
+            &[],
+            &mut ignored,
+        );
+        assert_eq!(promoted, 1);
+        assert_eq!(lab_docs.len(), 1);
+        assert_eq!(ignored.len(), 1);
+        assert_eq!(
+            ignored[0].reason,
+            "sans_rnsr_ni_tutelle_esr_activite_hal_insuffisante"
+        );
+        assert_eq!(ignored[0].hal_publications, Some(2));
+    }
 }

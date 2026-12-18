@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SAPS-UT v1.8.3 — Aide à la décision (Université de Toulouse)</title>
+  <title>SAPS-UT v1.8.4 — Aide à la décision (Université de Toulouse)</title>
   <link rel="icon" type="image/svg+xml" href="favicon.svg">
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -17,7 +17,7 @@
         </div>
         <img src="favicon.svg" alt="SAPS-UT" class="brand-logo">
         <div class="brand">
-          <h1>SAPS-UT · Moteur d'aide à la décision <button type="button" class="ver-badge ver-btn" id="headerVerBadge" title="Cliquer pour vérifier les mises à jour">v1.8.3</button></h1>
+          <h1>SAPS-UT · Moteur d'aide à la décision <button type="button" class="ver-badge ver-btn" id="headerVerBadge" title="Cliquer pour vérifier les mises à jour">v1.8.4</button></h1>
           <div class="header-sources" id="headerSourcesBar" aria-label="Sources de données (cliquer pour détails)">
             <button type="button" class="source-chip-btn" data-source-key="comue" title="Explication du périmètre Université de Toulouse / COMUE">UT / COMUE</button>
             <button type="button" class="source-chip-btn" data-source-key="aurehal" title="Explication de la source AureHAL">AureHAL</button>
@@ -57,6 +57,10 @@
         <div class="field-group" style="grid-column: 1 / -1;">
           <label for="utDriveUrlInput">Dépôt UT distant (<code>fichiers.numerique.gouv.fr</code> — lu uniquement au moissonnage)</label>
           <input id="utDriveUrlInput" type="url" value="https://fichiers.numerique.gouv.fr/explorer/items/365b6a6c-fa9d-4448-9be4-4b6f2ccb870a" placeholder="https://fichiers.numerique.gouv.fr/explorer/items/... (laisser vide pour ignorer)" />
+        </div>
+        <div class="field-group" style="grid-column: 1 / -1;">
+          <label for="extraTutellesInput">Tutelles / structures additionnelles (optionnel — en complément de #dataESR et de l'activité HAL)</label>
+          <input id="extraTutellesInput" type="text" placeholder="Ex. ONERA, Météo-France, IMT Mines Albi, RNSR ou structId séparés par des virgules" />
         </div>
       </div>
       <div class="desktop-actions">
@@ -168,7 +172,7 @@
     </section>
 
     <footer class="app-footer" id="appFooter">
-      SAPS-UT <strong>v1.8.3</strong> (18 décembre 2026) · © 2026 <strong>Philippe BAQUÉ</strong> — <a href="mailto:philippe@baque.fr">philippe@baque.fr</a>
+      SAPS-UT <strong>v1.8.4</strong> (18 décembre 2026) · © 2026 <strong>Philippe BAQUÉ</strong> — <a href="mailto:philippe@baque.fr">philippe@baque.fr</a>
     </footer>
   </main>
 
