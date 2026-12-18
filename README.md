@@ -64,11 +64,11 @@ Les installateurs précompilés sont publiés dans la rubrique **Releases** du d
 
 ## Sources ouvertes moissonnées
 
-1. **AureHAL** (`api.archives-ouvertes.fr/ref/structure/`) : unités de recherche du site toulousain (regroupement `VALID` / `OLD` par RNSR ou code UMR/UR).
+1. **AureHAL + `#dataESR` dynamique** (`api.archives-ouvertes.fr/ref/structure/` + `fr-esr-principaux-etablissements-enseignement-superieur` + `fr-esr-structures-recherche-publiques-actives`) : qualification dynamique des tutelles et `RNSR` actifs sur l'Occitanie / académie de Toulouse, promotion automatique des unités actives sans RNSR dès `>= 5` publications HAL, journal des écarts dans `output_albert/aurehal_ignored.json` et extension configurable sans recompilation (`--extra-tutelles`, `extra_structures.txt` ou **⚙ Paramètres**).
 2. **HAL** (`api.archives-ouvertes.fr/search/`) : publications 2022–2026 (`labStructRnsrIdExt_s`, `labStructId_i`) et chercheurs affiliés (`structHasAuthIdHal_fs`, `authFullNameIdHal_fs`).
 3. **Data ANR SAPS** (`data.anr.fr`, jeux `saps-projets` + `saps-partenaires`) : projets SAPS nationaux et toulousains rapprochés des laboratoires.
 4. **scanR / #dataESR** (`data.enseignementsup-recherche.gouv.fr`, `export-des-financements-exposes-dans-scanr`) : financements récents ANR et Horizon Europe par RNSR.
-5. **Open Data Toulouse Métropole** (`data.toulouse-metropole.fr`) : délibérations 2023–2026 sur les compétences sociétales, environnementales et territoriales *(exclues par défaut en mode 100 % scientifique et activées uniquement sur clic sur « Recherche étendue »)*.
+5. **Open Data Toulouse Métropole** (`data.toulouse-metropole.fr`) : délibérations 2020–2026 sur les compétences sociétales, environnementales et territoriales *(exclues par défaut en mode 100 % scientifique et activées uniquement sur clic sur « Recherche étendue »)*.
 
 ---
 
@@ -96,8 +96,11 @@ chmod 700 instance_albert.sh
 ```bash
 export ALBERT_API_KEY="votre_jeton_bearer_proconnect"
 
-# Moissonnage -> génère output_albert/*.json (sources ouvertes + lecture distante du dépôt UT fichiers.numerique.gouv.fr)
+# Moissonnage -> génère output_albert/*.json (+ aurehal_ignored.json ; sources ouvertes + lecture distante du dépôt UT fichiers.numerique.gouv.fr)
 ./target/release/saps_harvester harvest
+
+# Optionnel : forcer des tutelles, RNSR ou structId additionnels sans recompiler
+./target/release/saps_harvester harvest --extra-tutelles "ONERA, Météo-France, IMT Mines Albi"
 
 # Optionnel : ne moissonner que le dépôt UT distant (PDF DReV + Excel experts)
 ./target/release/saps_harvester import-ut --url "https://fichiers.numerique.gouv.fr/explorer/items/365b6a6c-fa9d-4448-9be4-4b6f2ccb870a"
