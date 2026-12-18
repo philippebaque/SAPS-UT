@@ -55,7 +55,7 @@ function roleShortTag(role) {
 }
 
 let currentRole = "mediateur";
-let currentAppVersion = "1.8.4";
+let currentAppVersion = "1.8.5";
 let lastRawMarkdown = "";
 let lastRagResult = null;
 let pendingDownloadUrl = "";
@@ -398,32 +398,52 @@ function openAuditExplanationModal() {
   if (st === "verified") {
     auditModalTitle.textContent = "✓ Audit passe 2 vérifié";
     auditModalBody.innerHTML =
-      `<p>Cette synthèse a franchi <strong>l'ensemble des verrouillages anti-hallucination</strong> :</p>` +
+      `<p><strong>Voici ce que veut dire chaque étape, sans jargon technique :</strong></p>` +
+      `<ul class="audit-step-list">` +
+      `<li><strong>1. Le tri des sources (« Socle filtré ») :</strong> avant de rédiger, un filtre de pertinence a relu et classé vos documents pour isoler <strong>jusqu'aux 10 passages les plus fiables</strong> (tout en écartant le bruit hors sujet). La synthèse ne s'appuie donc que sur le meilleur de l'information disponible.</li>` +
+      `<li><strong>2. Une rédaction très prudente (« Génération ancrée ») :</strong> l'IA principale a rédigé le texte avec un réglage de « créativité » quasiment au minimum (<code>0,05</code>). Concrètement, cela l'oblige à coller strictement aux faits trouvés dans les extraits retenus, sans broder ni improviser.</li>` +
+      `<li><strong>3. La relecture par un second vérificateur (« Seconde passe d'audit ») :</strong> une autre IA indépendante a relu la synthèse en la comparant aux extraits d'origine, sans aucune marge d'improvisation (réglage à <code>0,0</code>), pour traquer et corriger d'éventuelles approximations, inventions ou confusions.</li>` +
+      `<li><strong>4. La vérification automatique des chiffres, codes et pôles (« Contrôle algorithmique · programme sans IA ») :</strong> enfin, un <strong>programme informatique classique (non-IA, déterministe)</strong> a scanné le texte à la loupe pour vérifier qu'aucune erreur ne s'est glissée dans les données sensibles : les codes officiels (<code>RNSR</code>, <code>UMR</code>, <code>UT-EXP</code>, <code>DEL</code>), les montants financiers, la cohérence des pôles UT en tableau (zéro recopie par défaut, correction <code>MST21 → MST2I</code>), et le signalement obligatoire des fiches DReV encore provisoires.</li>` +
+      `</ul>` +
+      `<details class="audit-tech-details">` +
+      `<summary>Détails techniques (modèles &amp; paramètres)</summary>` +
       `<ul>` +
-      `<li><strong>Socle filtré :</strong> sélection des 10 meilleurs extraits après réordonnancement (<code>openweight-rerank</code>).</li>` +
-      `<li><strong>Génération ancrée :</strong> rédaction via <code>openweight-large</code> à température <code>0,05</code>.</li>` +
-      `<li><strong>Seconde passe d'audit réussie :</strong> relecture factuelle indépendante par <code>openweight-medium</code> (température <code>0,0</code>) comparant la réponse aux extraits sources.</li>` +
-      `<li><strong>Contrôle algorithmique :</strong> vérification par expressions régulières des codes (<code>RNSR</code>, <code>UMR</code>, <code>UT-EXP</code>, <code>DEL</code>, montants) et détection des fiches DReV provisoires.</li>` +
-      `</ul>`;
+      `<li>Réordonnancement : <code>openweight-rerank</code> sur pool équilibré (max 45 candidats, plancher quota <code>1 %</code>, exclusion du bruit sous <code>0,5 %</code>).</li>` +
+      `<li>Synthèse : <code>openweight-large</code> à température <code>0,05</code>.</li>` +
+      `<li>Audit passe 2 : <code>openweight-medium</code> à température <code>0,0</code> sur contexte compacté (~12 000 car., timeout 85 s).</li>` +
+      `<li>Contrôle algorithmique (non-IA) : expressions régulières et règles déterministes Rust (sans IA).</li>` +
+      `</ul>` +
+      `</details>`;
   } else if (st === "abstained") {
     auditModalTitle.textContent = "⚠ Abstention préventive";
     auditModalBody.innerHTML =
-      `<p>Aucune fiche du corpus n'a atteint le <strong>seuil minimal de pertinence de 1,5 %</strong> lors du réordonnancement (<code>openweight-rerank</code>).</p>` +
-      `<p>Par mesure de sécurité anti-hallucination, SAPS-UT préfère <strong>ne pas générer de synthèse</strong> plutôt que de risquer une extrapolation sur des extraits trop éloignés de la question.</p>` +
-      `<p><strong>Que faire ?</strong> Reformulez avec des termes scientifiques plus précis, ou utilisez <em>Recherche étendue (+ Toulouse Métropole)</em> si la question porte sur des politiques publiques locales.</p>`;
+      `<p><strong>Aucun document suffisamment proche n'a été trouvé :</strong> le tri initial a mesuré un score maximal inférieur au <strong>seuil minimal de 1,5 %</strong>.</p>` +
+      `<p>Par précaution, <strong>un programme informatique classique (sans IA)</strong> a automatiquement bloqué la rédaction afin d'empêcher l'IA d'improviser ou d'inventer une réponse sur des sources trop éloignées.</p>` +
+      `<p><strong>Que faire ?</strong> Reformulez avec des termes scientifiques toulousains plus précis, ou cliquez sur <em>Recherche étendue (+ Toulouse Métropole)</em> si la question porte sur une délibération ou politique locale.</p>` +
+      `<details class="audit-tech-details">` +
+      `<summary>Détails techniques</summary>` +
+      `<p>Seuil déterministe (non-IA) d'abstention sous <code>0,015</code> (1,5 %) appliqué après <code>openweight-rerank</code>.</p>` +
+      `</details>`;
   } else {
     const reason = st === "fallback_short"
-      ? "la seconde passe d'audit (<code>openweight-medium</code>) a renvoyé une réponse trop courte (&lt; 80 caractères)"
-      : "la seconde passe d'audit (<code>openweight-medium</code>) n'a pas pu aboutir à temps (délai borné à 85 s sur contexte compacté ou erreur transitoire de l'API Albert, avec repli immédiat sans double attente)";
+      ? "la seconde IA de relecture a renvoyé un retour trop court pour être exploité"
+      : "la seconde IA de relecture n'a pas pu répondre dans le délai maximal imparti (85 s sur l'API Albert, avec bascule immédiate sans double attente)";
     auditModalTitle.textContent = "⚠ Repli contrôle algorithmique";
     auditModalBody.innerHTML =
-      `<p><strong>Votre réponse reste exploitable :</strong> elle a bien été rédigée par le modèle principal <code>openweight-large</code> (température <code>0,05</code>) exclusivement à partir des extraits retenus par <code>openweight-rerank</code>.</p>` +
-      `<p><strong>Pourquoi ce badge jaune s'affiche-t-il ?</strong> Par souci de transparence, il vous signale que ${reason}.</p>` +
-      `<p><strong>Quelles précautions restent actives malgré tout ?</strong></p>` +
+      `<p><strong>Votre réponse reste exploitable :</strong> les étapes 1 et 2 ont bien fonctionné — le système a trié les meilleurs extraits et l'IA principale a rédigé la synthèse avec une créativité quasiment nulle (<code>0,05</code>), sans sortir des sources retenues.</p>` +
+      `<p><strong>Pourquoi ce badge jaune s'affiche-t-il ?</strong> Par transparence, il signale simplement que l'étape 3 (<em>relecture par la seconde IA</em>) n'a pas abouti (${reason}).</p>` +
+      `<p><strong>Ce qui reste pleinement garanti par programme classique (sans IA) :</strong></p>` +
       `<ul>` +
-      `<li>Les <strong>garde-fous algorithmiques déterministes</strong> ont bien contrôlé automatiquement la présence de fiches DReV <em>« Non validée par l'unité »</em> et vérifié par expressions régulières les identifiants sensibles (<code>RNSR</code>, <code>UMR</code>, <code>UT-EXP-xxx</code>, <code>DEL-...</code> et montants chiffrés).</li>` +
-      `<li>Vous pouvez cliquer directement sur chaque puce <strong><code>[Source N]</code></strong> dans le texte pour afficher et vérifier l'extrait source correspondant.</li>` +
-      `</ul>`;
+      `<li>Un <strong>programme algorithmique déterministe (non-IA)</strong> a bien passé la réponse au crible pour vérifier les codes officiels (<code>RNSR</code>, <code>UMR</code>, <code>UT-EXP-xxx</code>, <code>DEL-...</code>), les montants chiffrés, l'exactitude des pôles UT en tableau et la présence des réserves DReV provisoires.</li>` +
+      `<li>Vous pouvez cliquer directement sur chaque puce <strong><code>[Source N]</code></strong> dans le texte pour afficher et vérifier l'extrait source d'origine.</li>` +
+      `</ul>` +
+      `<details class="audit-tech-details">` +
+      `<summary>Détails techniques (modèles &amp; contrôles non-IA)</summary>` +
+      `<ul>` +
+      `<li>Synthèse : <code>openweight-rerank</code> + <code>openweight-large</code> (température <code>0,05</code>).</li>` +
+      `<li>Passe 2 (<code>openweight-medium</code> à <code>0,0</code>) en repli ; garde-fous Rust déterministes (sans IA) actifs.</li>` +
+      `</ul>` +
+      `</details>`;
   }
 
   if (ungrounded.length > 0) {

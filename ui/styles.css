@@ -682,6 +682,33 @@ textarea:focus {
 .audit-modal-body li {
   margin: 4px 0;
 }
+.audit-step-list {
+  list-style: none;
+  padding-left: 0 !important;
+}
+.audit-step-list li {
+  background: #f8fafc;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--primary);
+  border-radius: 6px;
+  padding: 8px 10px;
+  margin-bottom: 8px !important;
+}
+.audit-tech-details {
+  margin-top: 12px;
+  border-top: 1px dashed var(--border);
+  padding-top: 8px;
+  font-size: 0.82rem;
+  color: var(--muted);
+}
+.audit-tech-details summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--primary);
+}
+.audit-tech-details ul {
+  margin-top: 6px;
+}
 .badge.harvest-date {
   background: #eef2ff;
   color: #3730a3;
